@@ -77,7 +77,6 @@ pub struct ProviderClient {
     /// the first byte of the streamed body.
     first_byte_timeout: Duration,
     /// How long the body may go silent once bytes have started arriving.
-    /// How long the body may go silent once bytes have started arriving.
     idle_timeout: Duration,
     /// How many times `stream_chat` sends a request that showed nothing, and
     /// how long it waits before each repeat.
@@ -239,7 +238,10 @@ impl ProviderClient {
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
-            return Err(anyhow!("models request failed ({status}): {body}"));
+            return Err(anyhow!(
+                "models request failed ({status}): {}",
+                body_excerpt(&body)
+            ));
         }
         let parsed: ModelsResponse = resp
             .json()
@@ -289,6 +291,22 @@ fn meta_client(proxy: Option<&reqwest::Proxy>) -> reqwest::Result<reqwest::Clien
         b = b.proxy(p.clone());
     }
     b.build()
+}
+
+/// A response body inside an error message: whitespace folded, cut at
+/// `MAX_BODY_EXCERPT` characters with an ellipsis. The body is evidence, but
+/// it is not evidence at FULL length: a mistyped base URL answered a 5.6 KB
+/// HTML error page, the toast painted it whole, and the notification outgrew
+/// the window. The status and the head of the body are what a person reads.
+fn body_excerpt(body: &str) -> String {
+    const MAX_BODY_EXCERPT: usize = 240;
+    let flat = body.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= MAX_BODY_EXCERPT {
+        flat
+    } else {
+        let head: String = flat.chars().take(MAX_BODY_EXCERPT).collect();
+        format!("{head}…")
+    }
 }
 
 /// What one `Message` becomes on the wire, re-exported: callers keep saying

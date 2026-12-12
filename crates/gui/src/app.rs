@@ -25,6 +25,12 @@ use harness_core::types::*;
 /// back sooner (see the toast in `frame`).
 pub(crate) const TOAST_SECS: f64 = 30.0;
 
+/// A notification message longer than this is cut with an ellipsis before it
+/// is painted: a toast must never outgrow the window it hangs over — a probe
+/// of a mistyped provider URL once carried a 5.6 KB HTML error page (see
+/// `body_excerpt` in the provider, which cuts the body at the source).
+pub(crate) const TOAST_MSG_MAX: usize = 400;
+
 // ---------------------------------------------------------------------------
 // The app split by what a part does. A module that hands its names to the rest
 // of the crate is re-exported below (`pub(crate) use`); one that only serves

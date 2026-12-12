@@ -1146,6 +1146,16 @@ impl App {
             if now - t >= TOAST_SECS {
                 self.error = None;
             } else {
+                // The second net: error sources cut response bodies to a readable
+                // excerpt, but a long message would still paint whole here — a
+                // probe of a mistyped URL once carried a 5.6 KB HTML page, and
+                // the toast outgrew the window.
+                let msg = if msg.chars().count() > TOAST_MSG_MAX {
+                    let head: String = msg.chars().take(TOAST_MSG_MAX).collect();
+                    format!("{head}…")
+                } else {
+                    msg
+                };
                 let color = if ok {
                     Color32::from_rgb(70, 200, 120)
                 } else {

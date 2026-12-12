@@ -106,3 +106,26 @@ fn a_notification_hangs_above_the_composer() {
         strip.min.y
     );
 }
+
+/// A message longer than the toast cap is cut with an ellipsis before it is
+/// painted: the card must never outgrow the window. A probe of a mistyped
+/// provider URL once carried a 5.6 KB HTML error page into the toast, and
+/// the notification came out bigger than the layout.
+#[test]
+fn a_huge_notification_is_cut_to_fit() {
+    let (mut app, _rx, ctx) = harness();
+    let long = "x".repeat(TOAST_MSG_MAX + 100);
+    app.error = Some((long.clone(), 0.0, false));
+    frame_at(&mut app, &ctx, 0.0);
+    let texts = frame_at(&mut app, &ctx, 1.0);
+    let head: String = long.chars().take(TOAST_MSG_MAX).collect();
+    assert!(
+        texts.iter().any(|t| t == &format!("{head}…")),
+        "the painted toast carries the cut message"
+    );
+    assert!(
+        !texts.iter().any(|t| t.chars().count() > TOAST_MSG_MAX + 1),
+        "no painted text outgrows the cap: {:?}",
+        texts.iter().map(|t| t.chars().count()).max()
+    );
+}

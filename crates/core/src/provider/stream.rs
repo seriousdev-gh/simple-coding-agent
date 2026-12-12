@@ -134,7 +134,7 @@ impl ProviderClient {
         let status = resp.status();
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
-            let text = format!("chat request failed ({status}): {body}");
+            let text = format!("chat request failed ({status}): {}", body_excerpt(&body));
             // 429 is the one 4xx that means "later"; the rest mean the request
             // itself is wrong, where another attempt can only fail the same way
             // (and buys it another prefill on a loaded GPU).

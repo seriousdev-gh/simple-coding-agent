@@ -1024,3 +1024,29 @@ fn proxy_url_only_when_the_form_is_complete() {
     );
     assert_eq!(ProxyConfig { port: 0, ..base }.proxy_url(), None);
 }
+
+/// The body inside an error is evidence at READABLE length: a mistyped base
+/// URL answered a 5.6 KB HTML page, the toast painted the error whole, and
+/// the notification outgrew the window. Whitespace folds, the head stays,
+/// the ellipsis says there was more.
+#[test]
+fn a_huge_error_body_is_cut_to_a_readable_excerpt() {
+    let html = "<!DOCTYPE html>\n<html>\n<body>error</body>\n</html>\n".repeat(200);
+    let ex = body_excerpt(&html);
+    assert!(
+        ex.chars().count() <= 241,
+        "the excerpt stays toast-sized: {}",
+        ex.chars().count()
+    );
+    assert!(
+        ex.starts_with("<!DOCTYPE html> <html> <body>error</body> </html>"),
+        "whitespace folds into single spaces: {}",
+        ex.chars().take(60).collect::<String>()
+    );
+    assert!(ex.ends_with('…'), "and the cut says so");
+    assert_eq!(
+        body_excerpt("short\n body"),
+        "short body",
+        "a short body keeps its words, folded"
+    );
+}
