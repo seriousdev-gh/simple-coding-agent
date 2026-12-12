@@ -1207,3 +1207,37 @@ fn break_notes_stay_in_the_chat_and_leave_the_prompt() {
         "a fold after a break must not hide it"
     );
 }
+
+/// The proxy setting round-trips through the three `settings` rows, and a
+/// fresh store answers "direct": the same default `ProxyConfig::default()`
+/// gives, so nothing downstream has to ask whether a proxy was configured.
+#[test]
+fn proxy_config_round_trips_and_defaults_to_direct() {
+    let store = Store::open_in_memory().unwrap();
+    assert_eq!(store.proxy_config(), ProxyConfig::default());
+    let cfg = ProxyConfig {
+        enabled: true,
+        host: " 127.0.0.1 ".into(),
+        port: 2080,
+    };
+    store.set_proxy_config(&cfg).unwrap();
+    // the host comes back trimmed: the URL is built from the stored value
+    assert_eq!(
+        store.proxy_config(),
+        ProxyConfig {
+            enabled: true,
+            host: "127.0.0.1".into(),
+            port: 2080
+        }
+    );
+    assert_eq!(
+        store.proxy_config().proxy_url().as_deref(),
+        Some("http://127.0.0.1:2080")
+    );
+    // a mangled port row reads as 0 — and port 0 means direct, so the app
+    // keeps talking instead of failing every request on a bad row
+    store.set_setting("proxy_port", "oops").unwrap();
+    let broken = store.proxy_config();
+    assert_eq!(broken.port, 0);
+    assert_eq!(broken.proxy_url(), None);
+}

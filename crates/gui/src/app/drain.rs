@@ -129,6 +129,17 @@ impl App {
                 }
                 UiMsg::EditMode(on) => self.edit_hashline = on,
                 UiMsg::FoldAlgo(algo) => self.fold_algo = algo,
+                UiMsg::Proxy(cfg) => {
+                    self.proxy_enabled = cfg.enabled;
+                    self.proxy_host = cfg.host;
+                    // 0 is "no port typed": the field stays empty rather than
+                    // showing a zero the person never wrote.
+                    self.proxy_port = if cfg.port > 0 {
+                        cfg.port.to_string()
+                    } else {
+                        String::new()
+                    };
+                }
                 UiMsg::Probed {
                     base_url,
                     models,

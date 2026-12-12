@@ -188,6 +188,7 @@ impl Worker {
         self.out
             .send(UiMsg::EditMode(self.daemon.edit_mode_hashline()));
         self.out.send(UiMsg::FoldAlgo(self.daemon.fold_algo()));
+        self.out.send(UiMsg::Proxy(self.daemon.proxy_config()));
 
         loop {
             tokio::select! {
@@ -250,6 +251,19 @@ impl Worker {
             UiCmd::SetFoldAlgo(algo) => {
                 self.daemon.set_fold_algo(algo);
                 self.out.send(UiMsg::FoldAlgo(self.daemon.fold_algo()));
+            }
+            UiCmd::SetProxy {
+                enabled,
+                host,
+                port,
+            } => {
+                let cfg = harness_core::types::ProxyConfig {
+                    enabled,
+                    host,
+                    port,
+                };
+                self.daemon.set_proxy_config(&cfg);
+                self.out.send(UiMsg::Proxy(self.daemon.proxy_config()));
             }
             UiCmd::SearchSessions(q) => {
                 let ids = self

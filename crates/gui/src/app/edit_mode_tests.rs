@@ -39,7 +39,8 @@ async fn set_edit_mode_flips_the_shared_registry_and_persists() {
             UiMsg::Sessions(_)
             | UiMsg::Providers(_)
             | UiMsg::EditMode(false)
-            | UiMsg::FoldAlgo(_) => continue,
+            | UiMsg::FoldAlgo(_)
+            | UiMsg::Proxy(_) => continue,
             other => panic!("unexpected {other:?}"),
         }
     }

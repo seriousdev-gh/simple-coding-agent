@@ -15,7 +15,14 @@ impl Daemon {
             .store()
             .get_provider(provider_id)?
             .ok_or(DaemonError::ProviderNotFound)?;
-        Ok(ProviderClient::new(&provider)?)
+        self.build_client(&provider)
+    }
+    /// One place every ProviderClient is born: the entry, plus the global
+    /// proxy read fresh from the settings table each time, so toggling the
+    /// proxy in settings reaches the next turn without anything holding old
+    /// state.
+    fn build_client(&self, provider: &Provider) -> Result<ProviderClient, DaemonError> {
+        Ok(ProviderClient::new(provider)?.with_proxy(&self.store().proxy_config())?)
     }
     /// Query the provider for its model list (OpenAI-compatible /models), for the
     /// settings form. The probe runs on the client's short metadata timeout, so an
@@ -57,7 +64,7 @@ impl Daemon {
             is_default: false,
             created_at: chrono::Utc::now(),
         };
-        let client = ProviderClient::new(&probe)?;
+        let client = self.build_client(&probe)?;
         Ok(client.list_models().await?)
     }
     /// Point a session at another (provider, model) pair; the message history is

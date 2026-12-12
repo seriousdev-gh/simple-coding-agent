@@ -347,6 +347,12 @@ pub struct App {
     /// Fold-algorithm mirror for the settings combo (source of truth is the
     /// daemon; UiMsg::FoldAlgo syncs it).
     fold_algo: harness_core::compact::FoldAlgo,
+    /// Proxy mirrors for the settings page (source of truth is the daemon's
+    /// settings table; UiMsg::Proxy syncs them). The port is TEXT for the same
+    /// reason `p_window` is: it is typed into, and parsed where it is sent.
+    proxy_enabled: bool,
+    proxy_host: String,
+    proxy_port: String,
     /// Body font size in px; persisted, applied multiplicatively to all text
     /// styles on change.
     font_px: f32,
@@ -411,7 +417,7 @@ pub struct App {
     /// flip it while nobody clicks anything.
     hl_dark: Option<bool>,
     /// Which page the settings window's left column has selected: 0 Appearance,
-    /// 1 Tools, 2 Providers & models.
+    /// 1 Tools, 2 Providers & models, 3 Proxy.
     settings_section: usize,
     /// Sessions spawned by another session, seen since this window opened.
     /// A child is a normal session, so its `Idle` would otherwise notify "turn
@@ -506,6 +512,9 @@ impl App {
             logo_tex: None,
             edit_hashline: false,
             fold_algo: harness_core::compact::FoldAlgo::default(),
+            proxy_enabled: false,
+            proxy_host: String::new(),
+            proxy_port: String::new(),
             font_px: look.font_px,
             theme: look.theme.clone(),
             theme_applied: look.theme,

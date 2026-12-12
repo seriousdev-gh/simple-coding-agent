@@ -273,6 +273,36 @@ pub struct ModelInfo {
     pub context_length: Option<u64>,
 }
 
+/// Global proxy for every provider endpoint, stored in the `settings` table
+/// (`proxy_enabled` / `proxy_host` / `proxy_port`). Applied by
+/// [`crate::provider::ProviderClient::with_proxy`] each time a client is built,
+/// so a change reaches the next turn without anything holding old state.
+///
+/// The protocol is HTTP CONNECT: it is what an HTTP proxy speaks for both
+/// plain and TLS targets, it needs nothing extra from reqwest, and it is the
+/// shape almost every proxy on a desk already answers on. That is why there is
+/// no scheme field — one proxy URL, `http://host:port`, for all of it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ProxyConfig {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+}
+
+impl ProxyConfig {
+    /// The URL to dial when this config means "through a proxy": `None` when
+    /// it does not (off, no host, port 0). An entry that half-fills the form
+    /// routes direct rather than failing every request — the inline hint on
+    /// the settings page is what says the entry is incomplete.
+    pub fn proxy_url(&self) -> Option<String> {
+        if self.enabled && !self.host.trim().is_empty() && self.port > 0 {
+            Some(format!("http://{}:{}", self.host.trim(), self.port))
+        } else {
+            None
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Agent events (streamed to the UI)
 // ---------------------------------------------------------------------------

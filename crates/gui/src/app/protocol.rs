@@ -16,6 +16,14 @@ pub enum UiCmd {
     /// Which producer writes a fold's summary; persisted daemon-wide, echoed
     /// back as UiMsg::FoldAlgo.
     SetFoldAlgo(harness_core::compact::FoldAlgo),
+    /// The global proxy for provider traffic; persisted daemon-wide, echoed
+    /// back as UiMsg::Proxy. `port` is already parsed — the form validates
+    /// the field and sends nothing it cannot.
+    SetProxy {
+        enabled: bool,
+        host: String,
+        port: u16,
+    },
     /// Full-text (message-content) session search; hits arrive as
     /// UiMsg::SessionHits.
     SearchSessions(String),
@@ -434,6 +442,8 @@ pub enum UiMsg {
     EditMode(bool),
     /// Current fold algorithm; pushed at startup and after every SetFoldAlgo.
     FoldAlgo(harness_core::compact::FoldAlgo),
+    /// Current proxy setting; pushed at startup and after every SetProxy.
+    Proxy(harness_core::types::ProxyConfig),
     /// The daemon holds no running turn for this session. Every "busy" in this
     /// client is optimistic - Send locks it before the worker starts the turn,
     /// `compact` before the summary call - and an optimistic lock with no unwind

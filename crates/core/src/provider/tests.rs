@@ -940,3 +940,87 @@ fn a_resampled_picture_travels_with_its_own_mapping() {
         "a stored row from before the note exists loads"
     );
 }
+
+/// The setting's whole point, end to end: with a proxy configured the request
+/// goes to THE PROXY — the base URL here is a name that cannot resolve, so a
+/// client that ignored the proxy fails — and the proxy sees the absolute-form
+/// request line a plain-HTTP target produces.
+#[tokio::test]
+async fn with_proxy_routes_the_request_through_the_proxy() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let proxy = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = [0u8; 8192];
+        let n = sock.read(&mut buf).await.unwrap();
+        let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+        assert!(
+            req.starts_with("GET http://provider.invalid/v1/models"),
+            "the proxy must see an absolute-form request line, got: {req}"
+        );
+        let body = b"{\"data\":[]}";
+        sock.write_all(
+            format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+        sock.write_all(body).await.unwrap();
+        sock.shutdown().await.unwrap();
+    });
+
+    let provider = Provider {
+        context_window: 128_000,
+        id: uuid::Uuid::new_v4(),
+        name: "mock".into(),
+        base_url: "http://provider.invalid/v1".into(),
+        api_key: None,
+        model: "m".into(),
+        is_default: false,
+        created_at: chrono::Utc::now(),
+    };
+    let client = ProviderClient::new(&provider)
+        .unwrap()
+        .with_proxy(&ProxyConfig {
+            enabled: true,
+            host: "127.0.0.1".into(),
+            port: addr.port(),
+        })
+        .unwrap();
+    assert!(client.list_models().await.unwrap().is_empty());
+    proxy.await.unwrap();
+}
+
+/// A config that does not mean "through a proxy" routes direct: off, no host,
+/// port 0. Half-filled forms must not fail every request.
+#[test]
+fn proxy_url_only_when_the_form_is_complete() {
+    assert_eq!(ProxyConfig::default().proxy_url(), None);
+    let base = ProxyConfig {
+        enabled: true,
+        host: "h".into(),
+        port: 1,
+    };
+    assert!(base.proxy_url().is_some());
+    assert_eq!(
+        ProxyConfig {
+            enabled: false,
+            ..base.clone()
+        }
+        .proxy_url(),
+        None
+    );
+    assert_eq!(
+        ProxyConfig {
+            host: " ".into(),
+            ..base.clone()
+        }
+        .proxy_url(),
+        None
+    );
+    assert_eq!(ProxyConfig { port: 0, ..base }.proxy_url(), None);
+}

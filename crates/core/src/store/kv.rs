@@ -41,6 +41,23 @@ impl Store {
         )?;
         Ok(())
     }
+    /// The global proxy setting: three rows in `settings`. A missing or
+    /// unparseable row means "direct", the same as `ProxyConfig::default()` —
+    /// a fresh database and a mangled one route identically.
+    pub fn proxy_config(&self) -> ProxyConfig {
+        let get = |k: &str| self.setting(k).ok().flatten();
+        ProxyConfig {
+            enabled: get("proxy_enabled").as_deref() == Some("1"),
+            host: get("proxy_host").unwrap_or_default(),
+            port: get("proxy_port").and_then(|p| p.parse().ok()).unwrap_or(0),
+        }
+    }
+    pub fn set_proxy_config(&self, cfg: &ProxyConfig) -> Result<()> {
+        self.set_setting("proxy_enabled", if cfg.enabled { "1" } else { "0" })?;
+        self.set_setting("proxy_host", cfg.host.trim())?;
+        self.set_setting("proxy_port", &cfg.port.to_string())?;
+        Ok(())
+    }
     pub fn kv_get(&self, session_id: Uuid, key: &str) -> Result<Option<String>> {
         let conn = self.conn.lock().unwrap();
         Ok(conn

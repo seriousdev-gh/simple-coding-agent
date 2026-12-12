@@ -158,25 +158,10 @@ pub fn is_context_overflow(text: &str) -> bool {
 
 impl ProviderClient {
     pub fn new(provider: &Provider) -> Result<Self> {
-        let http = reqwest::Client::builder()
-            // Deliberately no `.timeout(...)`: in reqwest that is a TOTAL
-            // deadline over the whole body ("the timeout does not reset upon
-            // each chunk"), and a streamed turn IS one body. Those two turns
-            // died at 600.13 s and 600.04 s with text still arriving, killed by
-            // their own client. Connect is bounded here; stalls are bounded by
-            // the two timeouts below, which reset on every byte.
-            .connect_timeout(Duration::from_secs(10))
-            .build()?;
-        // `/models` answers in milliseconds when the server is up, so three
-        // seconds already means "it is not answering".
-        let meta = reqwest::Client::builder()
-            .timeout(Duration::from_secs(3))
-            .connect_timeout(Duration::from_secs(3))
-            .build()?;
         let base_url = provider.base_url.trim_end_matches('/').to_string();
         Ok(Self {
-            http,
-            meta,
+            http: http_client(None)?,
+            meta: meta_client(None)?,
             base_url,
             api_key: provider.api_key.clone(),
             first_byte_timeout: FIRST_BYTE_TIMEOUT,
@@ -184,6 +169,23 @@ impl ProviderClient {
             attempts: STREAM_ATTEMPTS,
             pauses: RETRY_PAUSES.to_vec(),
         })
+    }
+
+    /// Route this client's whole traffic through an HTTP CONNECT proxy —
+    /// both clients, so a model fetch and a turn take the same path. A config
+    /// that does not mean "through a proxy" (off, no host, port 0) leaves the
+    /// client direct; a URL that will not parse is an error, because silently
+    /// talking direct to a provider the person meant to proxy is the lie
+    /// this method exists to avoid.
+    pub fn with_proxy(mut self, cfg: &ProxyConfig) -> Result<Self> {
+        let Some(url) = cfg.proxy_url() else {
+            return Ok(self);
+        };
+        let proxy = reqwest::Proxy::all(&url)
+            .with_context(|| format!("proxy {url} is not a usable proxy URL"))?;
+        self.http = http_client(Some(&proxy))?;
+        self.meta = meta_client(Some(&proxy))?;
+        Ok(self)
     }
 
     /// Shorten the two stream timeouts. Their defaults are minute-scale on
@@ -258,6 +260,35 @@ impl ProviderClient {
             })
             .collect())
     }
+}
+/// The streaming client: no total deadline (see the field doc), connect
+/// bounded, optional proxy. One place knows what a turn client is, because
+/// `with_proxy` rebuilds it.
+fn http_client(proxy: Option<&reqwest::Proxy>) -> reqwest::Result<reqwest::Client> {
+    let mut b = reqwest::Client::builder()
+        // Deliberately no `.timeout(...)`: in reqwest that is a TOTAL
+        // deadline over the whole body ("the timeout does not reset upon
+        // each chunk"), and a streamed turn IS one body. Those two turns
+        // died at 600.13 s and 600.04 s with text still arriving, killed by
+        // their own client. Connect is bounded here; stalls are bounded by
+        // the two timeouts below, which reset on every byte.
+        .connect_timeout(Duration::from_secs(10));
+    if let Some(p) = proxy {
+        b = b.proxy(p.clone());
+    }
+    b.build()
+}
+
+/// The probe client: `/models` answers in milliseconds when the server is
+/// up, so three seconds already means "it is not answering".
+fn meta_client(proxy: Option<&reqwest::Proxy>) -> reqwest::Result<reqwest::Client> {
+    let mut b = reqwest::Client::builder()
+        .timeout(Duration::from_secs(3))
+        .connect_timeout(Duration::from_secs(3));
+    if let Some(p) = proxy {
+        b = b.proxy(p.clone());
+    }
+    b.build()
 }
 
 /// What one `Message` becomes on the wire, re-exported: callers keep saying

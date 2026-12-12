@@ -738,3 +738,88 @@ fn the_compaction_choice_is_one_click_away_and_leaves_the_app_as_a_command() {
         other => panic!("the choice did not leave as a command: {other:?}"),
     }
 }
+
+/// The proxy page delivers its form to the worker: the checkbox switch sends
+/// on the click, and "apply" sends host + port — and stays off while the port
+/// is not a number, so a half-typed form never reaches the daemon.
+#[test]
+fn the_proxy_page_sends_its_form_to_the_worker() {
+    let (mut app, mut cmd_rx, ctx) = harness();
+    app.settings_open = true;
+    app.settings_section = 3;
+    // Let the window's layout converge: egui sizes a window from the previous
+    // frame, so rects taken from the first frame are stale.
+    for _ in 0..4 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    // The centre of a painted target; the deltas are dropped before the click.
+    let center_of = |app: &mut App, needle: &str| -> egui::Pos2 {
+        let out = ctx.run_ui(raw_input(vec![]), |ui| app.render(ui));
+        let pos = text_rects(&out, needle)
+            .first()
+            .map(|r| r.center())
+            .unwrap_or_else(|| panic!("{needle} was not painted"));
+        out.drop_without_applying_deltas();
+        pos
+    };
+    let click = |app: &mut App, pos: egui::Pos2| {
+        for pressed in [true, false] {
+            frame(
+                app,
+                &ctx,
+                vec![Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::default(),
+                }],
+            );
+        }
+        frame(app, &ctx, vec![]);
+    };
+
+    // The checkbox flips and sends the form as it stands — empty fields, port 0.
+    let cb = center_of(&mut app, "send all provider traffic through it");
+    click(&mut app, cb);
+    match cmd_rx.try_recv() {
+        Ok(UiCmd::SetProxy {
+            enabled,
+            host,
+            port,
+        }) => {
+            assert!(enabled);
+            assert_eq!(host, "");
+            assert_eq!(port, 0);
+        }
+        other => panic!("the checkbox did not send the form: {other:?}"),
+    }
+
+    // A typed form: apply sends it — and stays off while the port is not a
+    // number, so a half-typed form never reaches the daemon.
+    app.proxy_host = "127.0.0.1".into();
+    app.proxy_port = "70000".into(); // out of u16 range
+    frame(&mut app, &ctx, vec![]);
+    let apply = center_of(&mut app, "apply");
+    click(&mut app, apply);
+    assert!(
+        cmd_rx.try_recv().is_err(),
+        "apply sent a port it cannot parse"
+    );
+
+    app.proxy_port = "2080".into();
+    frame(&mut app, &ctx, vec![]);
+    let apply = center_of(&mut app, "apply");
+    click(&mut app, apply);
+    match cmd_rx.try_recv() {
+        Ok(UiCmd::SetProxy {
+            enabled,
+            host,
+            port,
+        }) => {
+            assert!(enabled);
+            assert_eq!(host, "127.0.0.1");
+            assert_eq!(port, 2080);
+        }
+        other => panic!("apply did not send the form: {other:?}"),
+    }
+}

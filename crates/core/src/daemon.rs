@@ -307,6 +307,17 @@ impl Daemon {
             .set_setting(crate::compact::FoldAlgo::SETTING, algo.as_str());
     }
 
+    /// The global proxy for provider traffic — `settings.proxy_*`, read at
+    /// every client build (`models.rs::build_client`). Like the fold algorithm
+    /// this needs no in-memory state: nothing holds the proxy, every client
+    /// asks the store, so a settings change reaches the next turn by itself.
+    pub fn proxy_config(&self) -> ProxyConfig {
+        self.store().proxy_config()
+    }
+    pub fn set_proxy_config(&self, cfg: &ProxyConfig) {
+        let _ = self.store().set_proxy_config(cfg);
+    }
+
     /// Debug dump: exactly what the next request would send — system prompt,
     /// compaction-aware context in OpenAI wire form, tool specs. The API key
     /// is deliberately not included.

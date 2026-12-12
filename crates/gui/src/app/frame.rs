@@ -500,9 +500,8 @@ impl App {
                         .layout(egui::Layout::top_down(egui::Align::Min)),
                     |ui| {
                         ui.set_width(nav_w);
-                        for (i, name) in ["appearance", "tools", "providers & models"]
-                            .iter()
-                            .enumerate()
+                        for (i, name) in
+                            ["appearance", "tools", "providers & models", "proxy"].iter().enumerate()
                         {
                             if ui.selectable_label(self.settings_section == i, *name).clicked() {
                                 self.settings_section = i;
@@ -637,7 +636,8 @@ impl App {
                                     .small(),
                                 );
                             }
-                            _ => self.providers_ui(ui),
+                            2 => self.providers_ui(ui),
+                            _ => self.proxy_ui(ui),
                             });
                     },
                 );
@@ -649,6 +649,77 @@ impl App {
             });
             self.settings_open = open;
         }
+    }
+
+    /// The proxy page: the switch, the host and the port of the one global
+    /// proxy every provider client is built with (daemon `build_client`), so
+    /// a change here reaches the next turn without a restart.
+    fn proxy_ui(&mut self, ui: &mut Ui) {
+        ui.label(RichText::new("proxy").strong().size(15.0));
+        let prev = self.proxy_enabled;
+        ui.checkbox(
+            &mut self.proxy_enabled,
+            "send all provider traffic through it",
+        );
+        if self.proxy_enabled != prev {
+            self.send_proxy();
+        }
+        ui.horizontal(|ui| {
+            ui.add(
+                TextEdit::singleline(&mut self.proxy_host)
+                    .hint_text("host")
+                    .min_size(egui::vec2(90.0, 24.0))
+                    .desired_width(180.0),
+            );
+            ui.add(
+                TextEdit::singleline(&mut self.proxy_port)
+                    .hint_text("port")
+                    .min_size(egui::vec2(50.0, 24.0))
+                    .desired_width(64.0),
+            );
+        });
+        // The port is the one field a person can get wrong silently, so the
+        // reason the apply button stays off is said beside it — the same
+        // rule the context-window field on the providers page follows.
+        let port_ok = self.proxy_port.trim().parse::<u16>().is_ok();
+        let host_ok = !self.proxy_host.trim().is_empty();
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(port_ok && host_ok, egui::Button::new("apply"))
+                .clicked()
+            {
+                self.send_proxy();
+            }
+            if !port_ok && !self.proxy_port.trim().is_empty() {
+                ui.label(
+                    RichText::new("a port number")
+                        .small()
+                        .color(Color32::LIGHT_RED),
+                );
+            }
+        });
+        settings_hint(
+            ui,
+            RichText::new(
+                "every request to a provider — a turn and the model list alike — goes through \
+                 this HTTP proxy (CONNECT); with the switch off, or the fields empty, traffic \
+                 goes direct. Saved daemon-wide: the next turn picks it up, no restart.",
+            )
+            .weak()
+            .small(),
+        );
+    }
+
+    /// One proxy form to the worker. A port that does not parse goes as 0,
+    /// which `ProxyConfig::proxy_url` reads as "direct" — reachable only from
+    /// the checkbox with a half-typed port, and the apply button (the path a
+    /// typed port takes) refuses that shape.
+    fn send_proxy(&self) {
+        let _ = self.cmd_tx.send(UiCmd::SetProxy {
+            enabled: self.proxy_enabled,
+            host: self.proxy_host.trim().to_string(),
+            port: self.proxy_port.trim().parse().unwrap_or(0),
+        });
     }
 
     /// The new-session modal, when it is open.

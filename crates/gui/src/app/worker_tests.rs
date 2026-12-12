@@ -106,6 +106,7 @@ fn a_worktree_and_the_changes_panel_run_against_a_real_repository() {
             | UiMsg::Providers(_)
             | UiMsg::EditMode(_)
             | UiMsg::FoldAlgo(_)
+            | UiMsg::Proxy(_)
             | UiMsg::Files { .. } => {
                 continue;
             }
@@ -391,6 +392,7 @@ fn moving_a_session_writes_the_row_and_reopens_it_where_it_said() {
             | UiMsg::Providers(_)
             | UiMsg::EditMode(_)
             | UiMsg::FoldAlgo(_)
+            | UiMsg::Proxy(_)
             | UiMsg::Files { .. } => {
                 continue;
             }
@@ -613,7 +615,11 @@ fn worker_handles_session_and_panel_commands() {
                 assert_eq!(init.session.title, "named from modal");
                 break init.session.id;
             }
-            UiMsg::Sessions(_) | UiMsg::Providers(_) | UiMsg::EditMode(_) | UiMsg::FoldAlgo(_) => {
+            UiMsg::Sessions(_)
+            | UiMsg::Providers(_)
+            | UiMsg::EditMode(_)
+            | UiMsg::FoldAlgo(_)
+            | UiMsg::Proxy(_) => {
                 continue; // startup primes
             }
             other => panic!("expected SessionOpened, got {other:?}"),
@@ -915,7 +921,9 @@ fn finishing_a_worktree_session_removes_the_directory_and_keeps_the_branch() {
         {
             UiMsg::Toast(t) => break t,
             UiMsg::Error(e) => panic!("the worktree was not removed: {e}"),
-            UiMsg::Sessions(_) | UiMsg::Providers(_) | UiMsg::EditMode(_) => continue,
+            UiMsg::Sessions(_) | UiMsg::Providers(_) | UiMsg::EditMode(_) | UiMsg::Proxy(_) => {
+                continue;
+            }
             other => panic!("unexpected {other:?}"),
         }
     };
@@ -1157,7 +1165,11 @@ fn the_root_listing_carries_the_git_status_the_tree_paints_gray_with() {
             .unwrap()
         {
             UiMsg::SessionOpened(init) => break init.session.id,
-            UiMsg::Sessions(_) | UiMsg::Providers(_) | UiMsg::EditMode(_) | UiMsg::FoldAlgo(_) => {
+            UiMsg::Sessions(_)
+            | UiMsg::Providers(_)
+            | UiMsg::EditMode(_)
+            | UiMsg::FoldAlgo(_)
+            | UiMsg::Proxy(_) => {
                 continue; // startup primes
             }
             other => panic!("expected SessionOpened, got {other:?}"),
