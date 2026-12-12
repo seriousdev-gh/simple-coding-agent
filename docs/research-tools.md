@@ -1,0 +1,128 @@
+**Note to main:** my tool inventory is read-only (no `write`), so I could not create `local://research-tools.md` myself. The complete deliverable is below — save it verbatim as that artifact.
+
+# oh-my-pi standard tool suite — extraction for myharness (Rust)
+
+Repo root: `_refs/oh-my-pi`. Tool code: `packages/coding-agent/src/tools/` (+ `edit/`, `task/`, `lsp/`, `web/search/`, `goals/tools/`, `advisor/`). Tool-loop core: `packages/agent/src/`. Model-facing descriptions are handlebars `.md` templates in `packages/coding-agent/src/prompts/tools/*.md`, rendered per-session with `{{#if}}` conditionals. Schemas use the `omptype` (ArkType-like) DSL: `"x?"` = optional, `"type = 'v'"` = default, `"+" : "reject"|"delete"` = undeclared-key policy, `.describe()` = per-field text.
+
+## Default toolset
+
+`packages/coding-agent/src/tools/builtin-names.ts` — `BUILTIN_TOOL_NAMES` + `BUILTIN_TOOL_HELP` with `defaultState`:
+- **on**: `read, edit, write, bash, grep, glob, eval, task, wait, todo, ask, web_search, lsp, ast_edit, debug`
+- **detected**: `find` (only when a native judge model is available)
+- **off**: `ast_grep, github, checkpoint, rewind, context_notes, new_context, retain, recall, reflect, memory_edit, learn, manage_skill, security_scan`
+- **hidden** (never in roster, used internally): `yield, goal, think`
+- Legacy alias: `search → grep`; Claude-Code dialect map (`Task→task`, `Grep→grep`, `NotebookRead→read`, `TodoWrite→todo`, …) at `builtin-names.ts:100-135`.
+
+`essential-tools.ts`: names pinned to top-level schema (`loadMode:"essential"`): `read, write, bash, edit, glob, find, eval, task, wait, learn, manage_skill, context_notes, new_context`; everything else is `"discoverable"` (mounted as bash tool-commands / BM25 tool search instead of top-level schema).
+
+---
+
+## read
+- **File**: `src/tools/read.ts` (3692 lines); format helpers `read-format.ts`, selectors `read-selector.ts`, path resolution `read-path-resolution.ts`.
+- **Schema** (`read.ts:902`): `path: string` — the *only* parameter; everything else is inline selector syntax in the path.
+- **Selector grammar**: `:50` (line), `:50-` (from), `:50-200` (inclusive), `:50+150` (count), `:-60` (tail), `:5-16,960-973` (comma lists), `:raw` (verbatim, no anchors/prefixes; combinable `:2-4:raw` / `:raw:2-4`). A single non-raw range also shows 1 line before / 3 after the requested span (`RANGE_LEADING_CONTEXT_LINES=1`, `RANGE_TRAILING_CONTEXT_LINES=3`, `read-format.ts`); non-raw may add block open/close lines. `;`-separated multi-path lists supported (top-level split respecting quotes/brackets).
+- **Behavior**: whole file buffered only ≤ `SNAPSHOT_MAX_BYTES=4MiB` (bigger → streaming window); default page = `cfgReadDefaultLimit=300` lines; hard caps `DEFAULT_MAX_LINES=3000`, `DEFAULT_MAX_BYTES=50KiB` (`packages/tui/src/tools/streaming-output.ts:12-14`). Per-line column cap 768 chars (`tools.outputMaxColumns`, 0=off). Bare code file → declarations-only summary when `read.summarize.enabled` (default true) for files ≥ `minTotalLines=100`; BFS-unfold folded bodies to `unfoldUntil=50` visible lines, ceiling `unfoldLimit=100`; body collapse ≥4 lines, comments ≥6. Directory: complete root listing, child listings capped at 12 with `… N more`, page via `:N-M`. URLs fetched via reader (markdown) unless `:raw`; URL inline cap = 50KiB. Images decoded inline (≤ `MAX_IMAGE_INPUT_BYTES` ≈20MB), PDF/Office extracted text, notebooks editable cells; SQLite (`db.sqlite:table[:key]`), archives (`zip:member`, `:raw`), JSON by jq filter, video frames/contact sheets, cpu/sample profile summarization ≤32MB, merge-conflict scan (`:conflicts`). BOM stripped for hashing, CRLF normalized to LF internally; binary sniff refuses mojibake. In hashline edit mode each read header carries a snapshot tag `[FILE#ABCD]` used as anchor by edits.
+- **Description** (`prompts/tools/read.md`, quoted nearly verbatim): “Use `read` for static web; browser only if needed. Put line ranges in `path`, never a separate range/offset/limit parameter … Include the selector on every ranged call; repeating a bare path does not advance through the file.” Plus the suffix list, `:raw` rules (skips folding + display-width limit), source list (bare code = declarations only, re-read only footer-named omissions, NEVER guess `..`/`…`; dirs cap 12; URLs; office docs; `help://read/sources` pointer for SQLite/archives/JSON/executables/video/conflicts).
+
+## write
+- **File**: `src/tools/write.ts:176`. **Schema**: `{ path: string, content: string }` — both required (comment: optional `content` would be sent as `null` by strict providers; it's even required where ignored, e.g. `proc://<id>/kill`).
+- **Behavior**: create/overwrite whole file; guards against mis-sent read selectors on `path` (`assertNotReadSelectorMisfire` refuses when path looks like `file:sel` but doesn't exist); CRLF-normalizes trailing-line accounting; archive members and SQLite rows writable (`db.sqlite:table` insert, `table:key` JSON update, empty content deletes). LF-newline semantics preserved; remote mounts mirrored.
+- **Description** (`write.md`): “SHOULD `edit` existing files; `write` for required new files or whole-file replacement. NEVER create docs or emojis unless requested.” + archive/SQLite writable note.
+
+## edit
+- **Files**: `src/edit/index.ts` (tool class), `edit/schemas.ts` (per-mode params), `edit/hashline-compact.md`, `prompts/tools/magic-edit.md`. Grammar/description are compiled natives (`editDescription(mode)` in `packages/natives/native/index.d.ts:2206`).
+- **Modes** (`edit.mode`, default **`hashline`**, `edit/settings.ts:48`); `none` removes the tool, `magic` rewrites via aux model and applies as `replace`:
+  - `hashline` (default): `{ input: string }` — patch DSL: `[PATH#TAG]` header (required 4-hex snapshot tag copied from latest `read`; NEVER invent), ops `PUT N.=M:` (replace inclusive range), `PUT N*:` (syntax block at N), `PUT <N:`/`PUT >N:`/`PUT >$:` (insert/appends), `PUT >N*:` (after block at sibling depth), `CUT N.=M`/`CUT N*` (delete into optional `@name` register), register pastes, `REM` (delete file), `MV DEST`. Body rows start `+`; literal leading `-`/`+` escaped as `+-`/`++`; ranges never start/end mid-expression; must re-read after each edit (tag/numbers change); staged proposal → apply/reject flow exists on ast tools, edit applies directly with auto syntax-repair notice on failure.
+  - `replace`: `{ path, old_string, new_string, replace_all? }` (Cursor-bridge batch form exists).
+  - `patch`: `{ path, edits:[{ op?: 'create'|'delete'|'update', rename?, diff? }] }`; `apply_patch`: `{ input: string }` (multi-file patch text); `sloppy`: `{ input: string }` (“*** Find/Replace Block” loose format); `magic`: `{ input: string }` (“One section per file: the file, then the changes to it in words.”).
+- **Description (hashline compact, `hashline-compact.md`)**: quoted key rules above; full native description longer, same grammar. Models with `editPromptVariant==="compact"` get the compact md.
+
+## bash
+- **File**: `src/tools/bash.ts` (2600 lines). **Schema variants** (`bash.ts:477-522`, capability-narrowed per session):
+  - base: `{ command: string, timeout?: number, cwd?: string, pty?: boolean }`
+  - +async: `async?: boolean, notify?: string`
+  - +service: `notify?, name? (1-48 [A-Za-z0-9._-]), ready?: { log? regex, port? number, host? default localhost, timeout? default 30s }` (ready needs log or port)
+  - `timeout` desc: “timeout in seconds; 0 disables the command deadline; nonzero values are clamped to 1-3600”; default 300 (`TOOL_TIMEOUTS.bash`).
+  - `pty` omitted in headless finite sessions; services default pty true.
+- **Behavior**: persistent bash 5.3, in-process builtins ahead of PATH, internal URIs usable as paths; **cwd resets each turn**. `async` defers result but keeps deadline; `notify` regex streams matching lines as follow-ups (implies async; too many matches auto-disables). Non-pty commands still running after `autoBackgroundSeconds` (or 1s before `timeout`) auto-move to background job `bg_N`, result delivered as follow-up (“NEVER poll”). Output streamed with column cap 768 B/line; >50KiB spills to artifact keeping head 20KiB + tail 20KiB (≤500 tail lines), artifact file cap 16MB. Empty output: `(no output, exit code 0)` / `(no output)`; non-zero exit appends notice `Command exited with code N`; timeouts: `Command timed out after N seconds`. Services report `NOT ready — readiness timed out after Ns; process state: …`.
+- **Description** (`bash.md`): quoted in section — “Persistent bash 5.3. cwd will reset after each turn, don't rely on cd… Don't trunc output by habit, result will be summarized and saved as an artifact… Long-lived services: unique name; ready requires name; no async/timeout… The result arrives automatically as a follow-up message. NEVER poll.”
+
+## grep
+- **File**: `src/tools/grep.ts:80`. **Schema**: `{ pattern: string, path?: string, case?: boolean (default true), gitignore?: boolean (default true), skip?: number|null }`.
+- **Behavior**: native Rust regex then PCRE2 fallback; `path` is `;`-separated files/dirs/globs/URLs, default `.`; per-entry `!glob` exclusions; glob semantics: bare `*.ts` any depth, `dir/*.ts` direct children only. Pagination by **files** via `skip`. Caps: 20 files/page (`DEFAULT_FILE_LIMIT`), 10 matches/file multi-file, 50 single-file, 2000 internal fetch cap (`INTERNAL_TOTAL_CAP`), native mmap window 4MiB/file (partial-coverage note on explicit target), 30s wall budget, 5s gitignore probe. Optional before/after context lines (settings default 0/0). Path entries may carry read-style `:N-M` line selectors (mirrors read's selector grammar; tail `:-N` rejected). Literal `\n` enables cross-line match. Zero hits → useless-marked result `"No matches found"` / `"No matches in text files"`; cap notes like “More than 10 matches in …; grep keeps the first 10 per file…”.
+- **Description** (`grep.md`): “Regex: Rust, then PCRE2. `path`: `;`-separated file/dir/glob/URL; default `.`. Default case-sensitive, gitignore respected; `skip` paginates files. … Behavior/unknown symbol → `find`; literals/regex → `grep`. Multi-round search MUST use Task + scout, not chained calls.”
+
+## glob
+- **File**: `src/tools/glob.ts:37`. **Schema**: `{ path?: string, hidden?: boolean (default true), gitignore?: boolean (default true), limit?: int 1..200 (default 200) }`; models commonly pass `pattern` (also accepted — `;` entries scoped under each `path` entry unless absolute/URL); any key outside `{path,hidden,gitignore,limit,pattern}` is refused, not dropped.
+- **Behavior**: `;`-separated glob paths or internal URLs (`local://*.md`, `omp://**/*.md`), default workspace root; results newest-first by directory, dirs suffixed `/`; 5s scan timeout (`DEFAULT_GLOB_TIMEOUT_MS`), stops reporting at deadline. `gitignore:false` also reveals ignored dotfiles.
+- **Description** (`glob.md`): quoted above; “Behavior search → `find`. Multi-round discovery → Task + scout.”
+
+## find (semantic search; detected)
+- **File**: `src/tools/jfind/index.ts`. **Schema**: `{ query: string, grep_keywords: string[], path?: string }`.
+- **Behavior**: judge-model cascade (lexical prior → filename rank → passage verify) over live files (no index; no `:start-end` selector; judges whole files); skips gitignored/hidden/binary/credential/build-vendor dirs. 20s wall budget (`FIND_TIMEOUT_MS`) → partial results or ToolError naming the interrupted phase; ≤3 ranges shown per hit, strongest first: `path  score  N lines judged` + `path:start-end score snippet`; scores are 0–1 absolute probabilities (<~0.4 weak). Judge unavailable → error “use grep”, zero hits → `useless`. Verdict line + stats footer (listed/judged/read/requests/tokens/$/wall time). Enabled when `find.enabled=auto` and a native judge exists (`isFindEnabled`).
+- **Description** (`find.md`): “Describe behavior, get implementing files and line ranges. MUST use first for unknown locations … `query`: plain language, not regex … `grep_keywords`: likely verbatim terms, `[]` if unsure …” (quoted above).
+
+## eval
+- **File**: `src/tools/eval.ts:146,119`. **Schema**: `{ language: 'py'|'js' (narrowed to enabled backends), code: string, title?: string, timeout?: number (default 30, 0 disables, clamp 1–3600, honors global `tools.maxTimeout` ceiling), reset?: boolean }`.
+- **Behavior**: one cell per call; top-level state persists across calls and compaction, per language, separate kernels per subagent; `reset` wipes only that kernel. Python = plain subprocess (magics `%pip/%load/%time`, `!cmd` rewritten to Python; top-level await works, `asyncio.run` fails); JS = Bun. On error, retry only failed step (“earlier steps may have taken effect”). Printed images/figures attach to the result. Prelude globals (`print/log/phase/env/read/write/output/wait/sh/tool.<name>`), doc topics behind `help://eval/*`. Pretty-view JSON capped 32KiB, ≤16 views/cell, live updates coalesced at 50ms. Long cells may auto-background; kernel busy notice.
+- **Description** (`eval.md`, long, quoted heavily above): “One cell per call; top-level state persists, including across compaction… On error, retry only the failed step…”
+
+## task (subagents)
+- **File**: `src/task/types.ts:87`, `task/index.ts`. **Schema** (variants toggle `isolated`, batch): single `{ name? (CamelCase ≤32), agent: string = 'task', task: string, solutionSpace: string, outputSchema?, schemaMode?: 'permissive'|'strict', tools?: string[], isolated?: bool, "+": delete }`; batch `{ context: string, tasks: [items w/o top-level `agent`], "+": delete }` (top-level `agent` in a batch is rejected pre-parse). Per-call `model`, `effort:'lo'|'med'|'hi'`, `steps` are advertised when enabled.
+- **Behavior**: spawns concurrently, IDs return immediately when async; BLOCKING agents return inline. `isolated` = git worktree (changes applied or retained per setting). Structured agents' `outputSchema` payload returned even if invalid (preview inline; `agent://<id>` for full). Children start blank; large payloads via `local://`, never inline; tasks must skip build/lint/tests mid-flight. `solutionSpace` describes how open-ended the problem is (examples in template).
+- **Description** (`task.md` — long; key lines quoted in the extraction above; “agent: most specific, inside each `tasks[]`, NEVER at the top level”; agent roster rendered in).
+
+## wait
+- **Files**: `src/tools/wait.ts:29`; prompts `wait.md`, `wait-idle.md`, `wait-idle-fork.md`. **Schema**: `{}` — no parameters.
+- **Behavior**: blocks on own background jobs/services or on an owed reply/parent message. Idle-wait ladder: first idle return after 5s, back-to-back idle waits take the 240s top window (`WAIT_LADDER_MS=[5000,240000]`; reply/parent waits stretch to prompt-cache TTL−60s, max 30min). 60s gap resets ladder. After a watched job settles, 1.5s settle-window batches near-simultaneous completions into one result; progress ticks every 500ms. Evicted jobs named for 10min (max 3). Nothing to wait for → returns at once (result marked `useless`).
+- **Description** (`wait.md`): “Wait only when blocked with nothing else to do… MUST wait only on your own jobs/services… Results and messages auto-deliver. NEVER poll while work remains.”
+
+## todo
+- **File**: `src/tools/todo.ts:60`. **Schema**: `{ op: 'init'|'start'|'done'|'rm'|'drop'|'append'|'view', list?: [{phase, items: string[≥1]}], task?: string|string[], phase?: string, items?: string[] }`.
+- **Behavior**: tasks identified by **verbatim content**, never IDs. `append` requires `items`; omitted `phase` resolves in-progress→first pending→last phase→new `Tasks` phase. After a mutation, no active task ⇒ earliest pending (phase order) auto-starts; multiple active ⇒ earliest stays active. Done out of order may rewind pointer but never reopens completed. Pointer/phase state tracked per session; completion transitions emitted for UI.
+- **Description** (`todo.md`, quoted): never takes a turn of its own (emit alongside real calls); `init` for 3+ steps; list every user item separately; “lost text: view, NEVER guess.”
+
+## ask
+- **File**: `src/tools/ask.ts`; prompt `ask.md`. **Schema**: `{ html: string }` — one HTML `<form>`.
+- **Behavior**: interactive hosts only; blocks until submit/cancel/timeout (timeout submits preselected values; unanswered required field ⇒ “timed out” text, `timedOut` detail). Controls need `name`; radio=one-of, checkbox-group (shared name)=array, auto “Other” free-text added to radio/checkbox groups; type coercion (number → number); `<img>`/inline svg supported (http/data/relative path); `<script>/<style>/style=/buttons` forbidden; unchecked lone checkbox omitted. Headless fork returns canned message instead of blocking. Result rendered via `ask-result.md` template + answer images.
+- **Description**: quoted above in full (it's short enough to reuse verbatim).
+
+## web_search
+- **File**: `src/web/search/index.ts:54`. **Schema**: `{ query: string, recency?: 'day'|'week'|'month'|'year', limit?: number, max_tokens?: number, temperature?: number, num_search_results?: number }`.
+- **Behavior**: providers behind a pluggable layer (kagi/firecrawl/xai/antigravity keyless; default timeout configurable, `MAX_WEB_SEARCH_TIMEOUT_SECONDS`). Output format: notes first, `answer`, `## Sources` (`[n] title (age)\n    url` + 240-char snippet), `## Citations`, `## Related`, executed queries.
+- **Description** (`web-search.md`): “Known URLs/programmatic data → `read`. Query: site: or -site:, after:/before: YYYY-MM-DD, inurl:, intitle:, filetype:, "phrase", -term, OR … Prefer primary sources; MUST link citations.”
+
+## lsp
+- **Files**: `src/lsp/types.ts:9`, `src/lsp/tool.ts`, prompt `lsp.md`. **Schema**: `{ action: 'diagnostics'|'definition'|'references'|'hover'|'symbols'|'rename'|'rename_file'|'code_actions'|'type_definition'|'implementation'|'status'|'reload'|'capabilities'|'request', file?, line?, symbol?, query?, new_name?, apply?, timeout? (5–300s, default 20), payload? }`.
+- **Behavior**: position-based ops need `file`+`line` (1-indexed)+`symbol` (substring match; `#N` for nth; project-aware ops ERROR on missing/ambiguous symbol). `rename`/`rename_file` apply by default (`apply:false` previews); `code_actions` lists, apply ONE with `apply:true`+`query`; `diagnostics` accepts path/glob/`file:"*"`; `reload *` restarts all servers; `request` raw method via `query` + JSON `payload`. Two budgets per call: whole-call deadline + server wait (both set by `timeout`; else setting-driven so call never cuts server off first).
+- **Description**: quoted above (“Symbol-aware code intelligence… MUST use `lsp` for symbol-aware work whenever a server is available”).
+
+## ast_edit / ast_grep
+- **Files**: `tools/ast-edit.ts:42`, `tools/ast-grep.ts:42`; prompts `ast-edit.md`, `ast-grep.md`.
+- **Schemas**: `ast_edit: { ops: [{pat, out}][≥1], paths: string[≥1] }` (files/dirs/globs/internal URLs); `ast_grep: { pat, path? (`;`-list, default workspace root), lang?, skip? }`.
+- **Behavior**: ast-grep patterns — `$NAME` one node, `$_` unbound, `$$$NAME` zero-or-more (uppercase, whole node; repeated name must match identical code; pattern must parse as one AST node, else wrap). Mixed-language paths: each file parsed in its own language; pattern rewrites only files it parses in. `ast_edit` results are **staged as a proposal** — finalize with `resolve <reason>` / `reject <reason>` (resolve tool in `tools/resolve.ts`); `limitReached`/`parseErrors`/`missingGrammars` aggregated; parse errors are rewrite failures, not no-ops. Descriptions quoted above in full.
+
+## debug
+- **File**: `tools/debug.ts:99`; prompt `debug.md`. **Schema**: DAP-surface superset — `{ action: '…custom_request|output|terminate|sessions', program?, args?, adapter?, cwd?, file?, line?, function?, name?, condition?, hit_condition?, expression?, context?, frame_id?, scope_id?, variable_ref?, pid?, port?, host?, levels?, memory_reference?, instruction_reference?, instruction_count?, instruction_offset?, count?, data? (base64), data_id?, access_type?: 'read'|'write'|'readWrite', command?, arguments?, offset?, resolve_symbols?, allow_partial?, start_module?, module_count?, timeout? }` (defaults 30s, 5–300).
+- **Behavior**: one active session; adapters gdb/lldb-dap/debugpy/dlv/rdbg/dap.json; directories need directory-capable adapter (dlv).
+- **Description** (`debug.md`, short): “Debugger access. Prefer over bash for program state, breakpoints, stepping, or thread inspection. Only one active session at a time. `program` is a target path, not a shell command.”
+
+## Off-by-default & hidden (brief, for completeness)
+- `github` (`gh.ts` etc.), `checkpoint`/`rewind` (`checkpoint.ts`, prompts `checkpoint.md`/`rewind.md`), `web fetch` is folded into `read`; `security_scan`, `retain/recall/reflect/memory_edit` (memory-backend), `learn` (`learn.ts:15-34`: `{memory, context?, scope?: 'project'|'global', skill?: {action:'create'|'update', name, description, body}}`), `manage_skill`, `context_notes` (`{text?}`, replace-semantics, byte-capped) / `new_context` (`{}`).
+- **`yield`** (hidden, `tools/yield.ts`, `yield.md`): subagent result submission: `{ data?, error?, type?: string|string[] }`; workpool mode submits `{key,data|error}` one at a time; schema-validated with in-tool retry budget, `schemaOverridden` escape.
+- **`goal`** (hidden, `goals/tools/goal-tool.ts`): `{ op: 'create'|'get'|'complete'|'pause'|'resume'|'drop', objective?, token_budget?: int>0 }`.
+- **`think`** (hidden, `tools/think.ts:39`): `{ thoughts: string, "+":"reject" }` → returns literal `"------"`, `details:{recorded:true}`; description “private scratchpad; not shown to user”. Only present when native reasoning disabled.
+
+---
+
+## Conventions
+
+**Result envelope** (`packages/agent/src/types.ts:1059`): `{ content: (TextContent|ImageContent)[], details?: object (UI/log only, never to model), isError?: boolean, useless?: boolean, providerMetadata? }`. Tools **throw `ToolError`** (`packages/tui/src/tools/tool-errors.ts`; `render()` = message → model-facing error text) for hard failures; `isError:true` marks non-throwing failures; `useless:true` (ignored with error) marks zero-value results (grep no-match, idle wait, find-empty) eligible for compaction elision. `ToolAbortError` / `throwIfAborted` for cancellation (`tools/tool-errors.ts`); worker boundary serializes errors as `{name,message,stack,isToolError,isAbort}`. Fluent builder `toolResult(details)…done()` (`tools/tool-result.ts`) attaches `details.meta`.
+
+**Output limiting** (`tools/output-meta.ts`, `packages/tui/src/tools/streaming-output.ts`, settings `tools.*`): head-truncation by lines (3000) or bytes (50KiB); notices rendered bracketed and appended, templates: `Showing lines A-B of N`, `Showing X of N lines`, `… Use :NEXT- to continue` (continuation selector; suppressed when unsafe), middle elision `Showing HEAD and TAIL of N; M middle lines (SIZE) elided`, first-line-too-big `Showing line L (partial, X of Y) of N`, column cap `[Some lines truncated to 768 chars…]` with `:raw:<first>-<last>` recovery selector. Streaming output (bash/eval) spills > `tools.artifactSpillThreshold=50KB` to an artifact: inline keeps head 20KB + tail 20KB (≤500 lines), artifact file capped 16MB (head 3MB + recent tail with notice between). `ToolResultBuilder` records `sourceUrl/sourcePath/sourceInternal/pagedSource`.
+
+**Timeouts** (`tools/tool-timeouts.ts`): `{bash:300/1/3600, eval:30/1/3600, browser:30/1/300, computer:120/1/300, ssh:60/1/3600, fetch:20/1/45, lsp:20/5/300, debug:30/5/300, dsm:120/1/3600}` default/min/max seconds; global `tools.maxTimeout` caps resolved value including default path.
+
+**Tool-loop** (`packages/agent/src/agent-loop.ts`): no global max-turn cap; loop ends when the model stops calling tools. Batch scheduling (`executeToolCalls`, ~line 3930+): per-tool `concurrency` = `"shared"` (default) or `"exclusive"` (static or per-args function; a throwing resolver ⇒ exclusive). Shared calls start after the last exclusive call; exclusive calls wait for the previous exclusive **and** all shared; a shared call whose approval tier isn't `"read"` pushes an effect-task that later shared *read* calls wait on (read-after-write ordering without global serialization). Approval tiers `read|write|exec` (`ToolApproval`, may be dynamic fn; `policy:'deny'` blocks). Tool calls interrupted by steering produce `createSkippedToolResult` results (skipped marker in `details`) so no tool_call is left unanswered. **Loop guard** (`packages/ai/src/utils/tool-call-loop-guard.ts` + settings `model.toolCallLoopGuard.*`, default enabled, threshold **5**, exempt `["wait"]`): canonicalizes arg JSON (sorted keys, drops `intent` field), hashes each turn's tool-call set, and at N consecutive identical turns injects a `repeated_tool_call` corrective steer (exempt idle `wait` turns don't break the streak). **Load modes**: `essential` = top-level schema; `discoverable` = mounted as bash tool-command / BM25 tool search (`packages/agent/src/types.ts:1090+`).
+
+**Key files index**: schemas `tools/{read,write,bash,grep,glob,todo,wait,think,ask,eval,ast-edit,ast-grep,debug,learn,context-notes}.ts`, `edit/schemas.ts`, `task/types.ts`, `lsp/types.ts`, `web/search/index.ts`; envelope `tools/{tool-result,tool-errors,output-meta,tool-timeouts}.ts` + `packages/agent/src/types.ts`; loop `packages/agent/src/agent-loop.ts`; loop guard `packages/ai/src/utils/tool-call-loop-guard.ts`; descriptions `packages/coding-agent/src/prompts/tools/*.md`; defaults `tools/settings.ts`, `edit/settings.ts`, `session/settings.ts`, `tools/builtin-names.ts`, `tools/essential-tools.ts`.

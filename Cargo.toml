@@ -1,0 +1,54 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/gui", "crates/relauncher"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+
+[workspace.dependencies]
+anyhow = "1"
+arboard = "3"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "6"
+eframe = "0.37"
+egui = { version = "0.37", features = ["default_fonts"] }
+egui_commonmark = { version = "0.26", features = ["better_syntax_highlighting"] }
+syntect = { version = "5", default-features = false, features = ["default-fancy"] }
+ignore = "0.4"
+libc = "0.2"
+regex = "1"
+rfd = "0.18"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls", "gzip", "blocking"] }
+rusqlite = { version = "0.37", features = ["bundled", "functions"] }
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-util = "0.7"
+unicode-segmentation = "1.13"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+harness-core = { path = "crates/core" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+egui_extras = { version = "0.37", features = ["image"] }
+egui_system_font_provider = "0.37"
+
+[patch.crates-io]
+# winit 0.30.13 + the WM_INPUTLANGCHANGE fix from rust-windowing/winit#4582
+# (merged to master only; never released on the 0.30.x line). Without it the
+# whole app freezes (main thread parked in MsgWaitForMultipleObjectsEx) when a
+# keyboard-layout switcher (Punto Switcher / Switchy) sends WM_INPUTLANGCHANGE
+# while a winit window has a focused text input. Diff vs upstream: see the
+# WM_INPUTLANGCHANGE branch in src/platform_impl/windows/event_loop.rs.
+winit = { path = "third-party/winit" }
+# egui 0.37.0 with one fix: a selection whose drag ends past a run's edge must
+# not copy the whole following run. Upstream issue pending; diff vs upstream:
+# src/text_selection/label_text_selection.rs, `selected_text` (the empty-range
+# clause of `copy_everything`) plus the comment that names the case.
+egui = { path = "third-party/egui" }
+
+[profile.release]
+lto = "thin"

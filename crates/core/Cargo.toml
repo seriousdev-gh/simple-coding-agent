@@ -1,0 +1,25 @@
+[package]
+name = "harness-core"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+xxhash-rust = { version = "0.8", features = ["xxh32"] }
+anyhow = { workspace = true }
+base64 = { workspace = true }
+chrono = { workspace = true }
+dirs = { workspace = true }
+futures-util = { workspace = true }
+ignore = { workspace = true }
+image = { workspace = true }
+libc = { workspace = true }
+regex = { workspace = true }
+reqwest = { workspace = true }
+rusqlite = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+unicode-segmentation = { workspace = true }
+uuid = { workspace = true }

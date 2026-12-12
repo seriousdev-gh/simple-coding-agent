@@ -1,0 +1,27 @@
+[package]
+name = "relauncher"
+version.workspace = true
+edition.workspace = true
+
+# The restart helper the app's own agent fires from inside the app. It is a
+# separate binary, but a workspace member, so the one `cargo build --release`
+# that builds the app builds it too - a restart that would have to fetch or
+# rebuild its own helper is a restart that uses the stale one.
+[[bin]]
+name = "go_run_yourself"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { workspace = true }
+dirs = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

@@ -1,0 +1,21 @@
+# Line endings: the index holds LF. `core.autocrlf=true` is set in the global
+# git config on this machine, so without an explicit rule here every `git add`
+# printed "LF will be replaced by CRLF the next time Git touches it" and the next
+# fresh checkout would silently rewrite the whole tree to CRLF.
+* text=auto eol=lf
+
+# Bytes nobody types: normalization must never touch these.
+*.png binary
+*.jpg binary
+*.gif binary
+*.ico binary
+*.ttf binary
+*.otf binary
+*.exe binary
+*.dll binary
+*.lib binary
+*.pdb binary
+*.db binary
+*.db-wal binary
+*.db-shm binary
+*.zip binary

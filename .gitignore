@@ -1,0 +1,8 @@
+/target
+/third-party/*/target/
+# The instance you actually run: `go_run_yourself` installs the build it just made
+# here. Moved out of `target/run` to the repo root on 2026-11-28.
+/run
+/_refs
+*.log
+.claude/tmp/
