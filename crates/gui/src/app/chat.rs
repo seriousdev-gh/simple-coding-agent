@@ -55,46 +55,46 @@ pub(super) fn chat_body(
             if let Some(tag) = &m.tag {
                 ui.label(RichText::new(format!("· {tag}")).small().weak());
             }
-            // The per-message copy button, top right of the row: a whole
-            // message copy in two flavours — the text as the chat paints it
+            // The per-message copy and edit buttons, right after the role
+            // label (owner's request, 2026-12-14): copy offers a whole
+            // message in two flavours — the text as the chat paints it
             // (plain) and the message's own markdown source. The selection is
             // a precision instrument with a long tail of artifacts; this
-            // button is the blunt one (owner's request, 2026-12-09).
+            // buttons are `ui.button` in the default style with small text,
+            // so they share one height — `small_button` used to sit shorter
+            // than the menu button next to it.
             let mut copy: Option<String> = None;
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let b = ui.menu_button(RichText::new("copy").small().weak(), |ui| {
-                    if ui.button("as plain text").clicked() {
-                        copy = Some(match m.who {
-                            Who::Assistant => super::plain_text::to_plain_text(&m.text),
-                            _ => m.text.clone(),
-                        });
-                    }
-                    if ui.button("as markdown").clicked() {
-                        copy = Some(m.text.clone());
-                    }
-                });
-                #[cfg(not(test))]
-                let _ = b;
-                #[cfg(test)]
-                a.copy_rects.push((i, b.response.rect));
-                // edit this message: next to copy (owner's request,
-                // 2026-12-10), a text label instead of the pencil icon
-                if m.who == Who::User
-                    && m.editable
-                    && !read_only
-                    && let Some(mid) = m.msg_id
-                    && edit.is_none()
-                {
-                    let b = ui
-                        .small_button(RichText::new("edit").small().weak())
-                        .on_hover_text("edit this message; the branch after it is discarded");
-                    #[cfg(test)]
-                    a.rewind_rects.push((mid, b.rect));
-                    if b.clicked() {
-                        *edit = Some((mid, m.text.clone(), true));
-                    }
+            let b = ui.menu_button(RichText::new("copy").small().weak(), |ui| {
+                if ui.button("as plain text").clicked() {
+                    copy = Some(match m.who {
+                        Who::Assistant => super::plain_text::to_plain_text(&m.text),
+                        _ => m.text.clone(),
+                    });
+                }
+                if ui.button("as markdown").clicked() {
+                    copy = Some(m.text.clone());
                 }
             });
+            #[cfg(not(test))]
+            let _ = b;
+            #[cfg(test)]
+            a.copy_rects.push((i, b.response.rect));
+            // edit this message: next to copy (owner's request,
+            // 2026-12-10), a text label instead of the pencil icon
+            if m.who == Who::User
+                && m.editable
+                && !read_only
+                && let Some(mid) = m.msg_id
+                && edit.is_none()
+            {
+                let b = ui.button(RichText::new("edit").small().weak());
+                let b = b.on_hover_text("edit this message; the branch after it is discarded");
+                #[cfg(test)]
+                a.rewind_rects.push((mid, b.rect));
+                if b.clicked() {
+                    *edit = Some((mid, m.text.clone(), true));
+                }
+            }
             if let Some(text) = copy {
                 ui.ctx().copy_text(text);
             }

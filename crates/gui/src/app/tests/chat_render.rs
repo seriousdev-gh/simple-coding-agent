@@ -548,8 +548,8 @@ fn editing_a_user_message_rewinds_the_session() {
     assert_eq!(text, "first ask!");
 }
 
-/// The edit button lives in the right-aligned cluster next to copy (owner's
-/// request, 2026-12-10) and says what it does in words: the label is the
+/// The edit button sits right after the role label, next to copy (owner's
+/// request, 2026-12-14) and says what it does in words: the label is the
 /// word "edit", the pencil glyph is gone.
 #[test]
 fn the_edit_button_sits_next_to_copy_and_says_edit() {
@@ -585,7 +585,11 @@ fn the_edit_button_sits_next_to_copy_and_says_edit() {
         edit_rect.center().y > copy_rect.top() && edit_rect.center().y < copy_rect.bottom(),
         "the two buttons are not on one row: {edit_rect:?} vs {copy_rect:?}"
     );
-    let gap = copy_rect.left() - edit_rect.right();
+    assert!(
+        (edit_rect.height() - copy_rect.height()).abs() < 0.5,
+        "the buttons differ in height: {edit_rect:?} vs {copy_rect:?}"
+    );
+    let gap = edit_rect.left() - copy_rect.right();
     assert!(
         (0.0..=12.0).contains(&gap),
         "edit is not adjacent to copy: gap {gap} ({edit_rect:?} vs {copy_rect:?})"
