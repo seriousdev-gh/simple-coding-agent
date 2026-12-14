@@ -49,6 +49,14 @@ winit = { path = "third-party/winit" }
 # src/text_selection/label_text_selection.rs, `selected_text` (the empty-range
 # clause of `copy_everything`) plus the comment that names the case.
 egui = { path = "third-party/egui" }
+# egui_commonmark_backend 0.26.0 with one fix: the code-block copy button
+# ships 🗐 (U+1F5D0), which Unicode does not recommend emoji presentation
+# for — Segoe UI Emoji has no glyph for it, and the monochrome Segoe UI
+# Symbol outline renders as a 6.5 px sliver (the same empty-icon report as
+# lampsitter/egui_commonmark#114, closed there by enabling egui's
+# monochrome_emoji_fonts; we prefer a real color glyph). 📋 is one.
+# Diff vs upstream: src/elements.rs, the copy-button icon.
+egui_commonmark_backend = { path = "third-party/egui_commonmark_backend" }
 
 [profile.release]
 lto = "thin"
