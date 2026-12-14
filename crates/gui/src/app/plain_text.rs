@@ -168,12 +168,18 @@ fn strip_inline(s: &str) -> String {
     out
 }
 
-/// The next run of exactly `n` repeated chars at or after `from`.
+/// The next run of exactly `n` `*` at or after `from`. The char check is the
+/// whole point: a run of any other repeated char (the `нн` inside `**длинный**`)
+/// is content, not a closer.
 fn find_run(c: &[char], from: usize, n: usize) -> Option<usize> {
     let mut i = from;
     while i < c.len() {
+        if c[i] != '*' {
+            i += 1;
+            continue;
+        }
         let mut m = 0;
-        while i + m < c.len() && c[i + m] == c[i] {
+        while i + m < c.len() && c[i + m] == '*' {
             m += 1;
         }
         if m == n {
@@ -279,5 +285,11 @@ mod tests {
     fn list_markers_and_tables_stay_as_written() {
         let src = "- item\n1. first\n\n| a | b |\n| - | - |\n| 1 | 2 |\n";
         assert_eq!(to_plain_text(src), src);
+    }
+
+    #[test]
+    fn doubled_letters_inside_bold_are_content_not_a_closer() {
+        assert_eq!(to_plain_text("**длинный**\n"), "длинный\n");
+        assert_eq!(to_plain_text("**nn**\n"), "nn\n");
     }
 }
