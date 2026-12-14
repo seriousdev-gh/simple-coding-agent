@@ -243,6 +243,12 @@ pub fn code_block<'t>(
     let persistent_id = ui.make_persistent_id(output.response.id);
     let copied_icon = ui.memory_mut(|m| *m.data.get_temp_mut_or_default::<bool>(persistent_id));
 
+    // Copy icon. Hover feedback is a soft rounded fill reserved BEFORE the
+    // button so it paints UNDER the glyph (the app's icon-button idiom):
+    // egui's own hover frame hugs the galley — a small button has zero
+    // vertical margin — which reads as a mis-shaped outline touching the
+    // icon, so the frame stroke is overridden to NONE here.
+    let hover_slot = ui.painter().add(egui::Shape::Noop);
     let copy_button = ui
         .put(
             egui::Rect {
@@ -256,7 +262,8 @@ pub fn code_block<'t>(
             egui::Button::new(if copied_icon { "✔" } else { "📋" })
                 .small()
                 .frame(false)
-                .fill(egui::Color32::TRANSPARENT),
+                .fill(egui::Color32::TRANSPARENT)
+                .stroke(egui::Stroke::NONE),
         )
         // workaround for a regression after egui 0.27 where the edit cursor was shown even when
         // hovering over the button. We try interact_cursor first to allow the cursor to be
@@ -266,6 +273,23 @@ pub fn code_block<'t>(
                 .interact_cursor
                 .unwrap_or(egui::CursorIcon::Default),
         );
+    if copy_button.hovered() {
+        let fill = if ui.visuals().dark_mode {
+            Color32::from_gray(70)
+        } else {
+            Color32::from_gray(215)
+        };
+        ui.painter().set(
+            hover_slot,
+            epaint::RectShape::new(
+                copy_button.rect.expand(4.0),
+                6.0,
+                fill,
+                egui::Stroke::NONE,
+                egui::StrokeKind::Inside,
+            ),
+        );
+    }
 
     // Update icon state in persistent memory
     if copied_icon && !copy_button.hovered() {

@@ -56,3 +56,60 @@ fn emoji_render_as_color_glyphs() {
     );
     assert_eq!(tofu, 0, "some emoji fell back to tofu");
 }
+
+/// The code block's copy button must not carry egui's hover outline: a
+/// rounded-rect stroke hugging the galley reads as a mis-shaped frame the
+/// icon touches (owner's report, 2026-12-14). Hover feedback is a soft fill
+/// behind the glyph instead.
+#[cfg(windows)]
+#[test]
+fn code_block_copy_button_hover_has_no_outline() {
+    use egui_commonmark::CommonMarkViewer;
+    let ctx = Context::default();
+    ctx.set_pixels_per_point(1.0);
+    setup_fonts(&ctx);
+    let md = "```\nhello\n```\n";
+    let mut cache = egui_commonmark::CommonMarkCache::default();
+    let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+        CommonMarkViewer::new().show(ui, &mut cache, md);
+    });
+    let mut btn = None;
+    for cs in &out.shapes {
+        if let egui::Shape::Text(ts) = &cs.shape
+            && ts.galley.text().trim() == "\u{1F4CB}"
+        {
+            btn = Some(egui::Rect::from_min_size(ts.pos, ts.galley.size()));
+        }
+    }
+    let btn = btn.expect("copy button painted");
+    let mut out = out;
+    out.textures_delta.clear();
+    let mut raw = egui::RawInput::default();
+    raw.events.push(egui::Event::PointerMoved(btn.center()));
+    let out = ctx.run_ui(raw, |ui| {
+        CommonMarkViewer::new().show(ui, &mut cache, md);
+    });
+    // The code block's own frame spans the whole row; only shapes hugging the
+    // button count.
+    let near = |r: egui::Rect| r.left() >= btn.left() - 14.0 && r.right() <= btn.right() + 14.0;
+    let mut outline = 0;
+    let mut hover_fill = 0;
+    for cs in &out.shapes {
+        if let egui::Shape::Rect(r) = &cs.shape
+            && near(r.rect)
+        {
+            if r.stroke.width > 0.0 {
+                outline += 1;
+            } else if r.fill != egui::Color32::TRANSPARENT {
+                hover_fill += 1;
+            }
+        }
+    }
+    let mut out = out;
+    out.textures_delta.clear();
+    assert_eq!(
+        outline, 0,
+        "a hover outline is painted around the copy button"
+    );
+    assert_eq!(hover_fill, 1, "the soft hover fill is missing");
+}
