@@ -119,6 +119,37 @@ fn the_repo_is_read_out_of_where_the_helper_stands() {
     );
 }
 
+/// The 2026-12-15 field case: a worktree that never ran the app has no `run/`,
+/// and the exe-path fallback used to decline on its absence — the repo stayed
+/// the exe's own folder and every path doubled. The manifest is the mark now;
+/// `run/` is created at install time, so demanding it here was circular.
+#[test]
+fn a_checkout_without_run_still_claims_its_exe_path() {
+    let root = tmp("norepo");
+    std::fs::write(root.join("Cargo.toml"), "[workspace]").unwrap();
+    let exe = root.join("target/release/go_run_yourself.exe");
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, "").unwrap();
+    assert_eq!(repo_from_exe(&exe).as_deref(), Some(root.as_path()));
+    assert!(
+        !looks_like_repo(&root),
+        "the cwd check still wants the `run/` the helper creates at install"
+    );
+}
+
+/// The install target's home is created when absent, and creating it again is
+/// not an error: a press in a checkout that never ran the app must not die on
+/// a missing directory, and the copy that would have created it runs after the
+/// window is closed.
+#[test]
+fn the_run_dir_is_created_when_absent() {
+    let root = tmp("rundir");
+    assert!(!root.join("run").exists());
+    ensure_run_dir(&root).unwrap();
+    assert!(root.join("run").is_dir());
+    ensure_run_dir(&root).unwrap();
+}
+
 #[test]
 fn args_default_to_the_repo_layout_and_take_overrides() {
     let a = Args::parse(vec!["--repo".into(), "/repo".into()].into_iter()).unwrap();

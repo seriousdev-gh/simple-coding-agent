@@ -1239,9 +1239,10 @@ fn an_unviewed_session_shows_past_the_preview_cap() {
     let _ = std::fs::remove_dir_all(&parent);
 }
 
-/// The attention counter: a row whose turn ended in an error or waits for an
-/// answer wears "! N" on the panel header and on its group's header, folded
-/// away or not; clearing the states clears the counter with them.
+/// The attention counter: a row that finished a turn, ended in an error or
+/// waits for an answer wears "! N" on the panel header and on its group's
+/// header, folded away or not; clearing the states clears the counter with
+/// them.
 #[test]
 fn the_attention_counter_names_what_waits() {
     let (mut app, _rx, ctx) = harness();
@@ -1256,6 +1257,7 @@ fn the_attention_counter_names_what_waits() {
             paused: false,
         })
         .collect();
+    app.unviewed.insert(rows[2].session.id);
     app.errors.insert(rows[0].session.id);
     app.ask_waiting.insert(rows[1].session.id, "call-1".into());
     app.sessions = Arc::new(rows);
@@ -1264,19 +1266,276 @@ fn the_attention_counter_names_what_waits() {
     }
     let out = ctx.run_ui(raw_input(vec![]), |ui| app.render(ui));
     assert!(
-        painted_text(&out).iter().any(|t| t == "! 2"),
+        painted_text(&out).iter().any(|t| t == "! 3"),
         "the counter names the sessions that wait"
     );
     out.drop_without_applying_deltas();
     app.errors.clear();
     app.ask_waiting.clear();
+    app.unviewed.clear();
     for _ in 0..3 {
         frame(&mut app, &ctx, vec![]);
     }
     let out = ctx.run_ui(raw_input(vec![]), |ui| app.render(ui));
     assert!(
-        !painted_text(&out).iter().any(|t| t == "! 2"),
+        !painted_text(&out).iter().any(|t| t == "! 3"),
         "clearing the states clears the counter"
     );
     out.drop_without_applying_deltas();
+}
+
+/// The colours of the GEOMETRY painted in the badge column (the panel's left
+/// edge): what `check_glyph`/`warn_glyph` paint, and nothing a text badge or
+/// the header's counter is — those are `Shape::Text`, and the spinner only
+/// exists on a running row, which these tests do not set.
+fn mark_colors(out: &egui::FullOutput) -> Vec<Color32> {
+    use egui::epaint::ColorMode;
+    let mut out_v = Vec::new();
+    for cs in &out.shapes {
+        let (x, color) = match &cs.shape {
+            egui::Shape::Path(p) => (
+                p.points.iter().map(|pt| pt.x).fold(f32::MAX, f32::min),
+                match &p.stroke.color {
+                    ColorMode::Solid(c) => Some(*c),
+                    ColorMode::UV(_) => None,
+                },
+            ),
+            egui::Shape::LineSegment { points, stroke } => (
+                points.iter().map(|pt| pt.x).fold(f32::MAX, f32::min),
+                Some(stroke.color),
+            ),
+            egui::Shape::Circle(c) => (c.center.x, Some(c.fill)),
+            _ => continue,
+        };
+        if x < 60.0
+            && let Some(c) = color
+        {
+            out_v.push(c);
+        }
+    }
+    out_v
+}
+
+/// The bounding box `(min_x, max_x, min_y, max_y)` of the geometry painted in
+/// the badge column that carries `color` — what the square-inscribed glyphs
+/// must fit inside, and what a stretched one overflows.
+fn mark_bbox(out: &egui::FullOutput, color: Color32) -> Option<(f32, f32, f32, f32)> {
+    use egui::epaint::ColorMode;
+    let mut bb: Option<(f32, f32, f32, f32)> = None;
+    for cs in &out.shapes {
+        let (pts, hit) = match &cs.shape {
+            egui::Shape::Path(p) => (
+                p.points.clone(),
+                matches!(&p.stroke.color, ColorMode::Solid(c) if *c == color),
+            ),
+            egui::Shape::LineSegment { points, stroke } => (points.to_vec(), stroke.color == color),
+            egui::Shape::Circle(c) if c.fill == color => (
+                vec![
+                    egui::pos2(c.center.x - c.radius, c.center.y - c.radius),
+                    egui::pos2(c.center.x + c.radius, c.center.y + c.radius),
+                ],
+                true,
+            ),
+            _ => continue,
+        };
+        if !hit {
+            continue;
+        }
+        for pt in pts {
+            if pt.x >= 60.0 {
+                continue;
+            }
+            bb = Some(match bb {
+                None => (pt.x, pt.x, pt.y, pt.y),
+                Some((x0, x1, y0, y1)) => (x0.min(pt.x), x1.max(pt.x), y0.min(pt.y), y1.max(pt.y)),
+            });
+        }
+    }
+    bb
+}
+
+/// One bus event folded through the reply pump, the way a worker's answer
+/// arrives: the same shape `ask.rs` pushes its events with.
+fn push_event(app: &mut App, ctx: &Context, sid: Uuid, payload: AgentEvent) {
+    let (mtx, mrx) = crossbeam_channel::unbounded::<UiMsg>();
+    mtx.send(UiMsg::Event(ev(sid, payload))).unwrap();
+    drop(mtx);
+    app.msg_rx_replace(&mrx);
+    frame(app, ctx, vec![]);
+}
+
+/// The done mark: a session whose turn ended while another was on screen wears
+/// a ✔ in the badge column, and opening the session retires it — the same life
+/// as the bold title. The error row wears ⚠ instead, the warning outranking the
+/// check, and opening retires that one too.
+#[test]
+fn the_done_and_error_marks_wear_icons_until_opened() {
+    let (mut app, _rx, ctx) = harness();
+    let (done_id, err_id) = (Uuid::new_v4(), Uuid::new_v4());
+    app.sessions = Arc::new(vec![
+        SessionRow {
+            session: Session {
+                id: done_id,
+                title: "done".into(),
+                ..session()
+            },
+            running: false,
+            paused: false,
+        },
+        SessionRow {
+            session: Session {
+                id: err_id,
+                title: "errored".into(),
+                ..session()
+            },
+            running: false,
+            paused: false,
+        },
+    ]);
+    app.unviewed.insert(done_id);
+    app.unviewed.insert(err_id);
+    app.errors.insert(err_id);
+    open_the_group_of(&mut app, ".");
+    for _ in 0..3 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    let out = ctx.run_ui(raw_input(vec![]), |ui| app.render(ui));
+    let colors = mark_colors(&out);
+    let (done_bb, warn_bb) = (mark_bbox(&out, DONE_GREEN), mark_bbox(&out, WARN_AMBER));
+    out.drop_without_applying_deltas();
+    assert_eq!(
+        colors.iter().filter(|c| **c == DONE_GREEN).count(),
+        1,
+        "exactly one ✔: the finished row's, and NOT the error row's"
+    );
+    assert!(
+        colors.contains(&WARN_AMBER),
+        "the error row wears the ⚠: {colors:?}"
+    );
+    // The glyphs fit the SQUARE inscribed in the badge (18 wide, 13 tall):
+    // stretched across the column they came back wide and flat (the author's
+    // screenshot, 2026-12-15).
+    for (what, bb) in [("✔", done_bb), ("⚠", warn_bb)] {
+        let (x0, x1, y0, y1) = bb.expect("the mark was never painted");
+        assert!(
+            x1 - x0 <= 13.5 && y1 - y0 <= 13.5,
+            "the {what} is stretched to {:.1}x{:.1}: the badge is 18x13 and the glyph \
+             must fit the square inscribed in it",
+            x1 - x0,
+            y1 - y0
+        );
+    }
+
+    // Opening the errored session reads it: its warning retires, and the
+    // other row's check stays.
+    open_session(&mut app, &ctx, err_id, vec![], false);
+    for _ in 0..3 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    let out = ctx.run_ui(raw_input(vec![]), |ui| app.render(ui));
+    let colors = mark_colors(&out);
+    out.drop_without_applying_deltas();
+    assert!(
+        !colors.contains(&WARN_AMBER),
+        "opening the session retires the warning: {colors:?}"
+    );
+    assert_eq!(
+        colors.iter().filter(|c| **c == DONE_GREEN).count(),
+        1,
+        "the other row keeps its check"
+    );
+}
+
+/// What a turn ending owes the list. The ✔ (`unviewed`) is an out-of-window
+/// signal: it marks a session whose turn ended while ANOTHER was on screen, and
+/// a turn ending in the session on screen owes it nothing (it is being read as
+/// it ends). The ⚠ (`errors`) is different — it marks the row wherever the
+/// error ended, the session on screen included, because an error is a state of
+/// the session, not a "you missed this" nudge. A later clean turn retires an
+/// older error. And a turn that died before any answer arrived emits `Error`,
+/// not `TurnEnd` — the same mark.
+#[test]
+fn a_turn_end_marks_the_row_with_what_the_last_turn_did() {
+    let (mut app, _rx, ctx) = harness();
+    let (a_sid, b_sid) = (Uuid::new_v4(), Uuid::new_v4());
+    open_session(&mut app, &ctx, a_sid, vec![], false);
+    open_session(&mut app, &ctx, b_sid, vec![], false);
+    let end = |reason| AgentEvent::TurnEnd {
+        stop_reason: reason,
+        usage: Usage::default(),
+    };
+
+    // a_sid is NOT on screen (b_sid is the active one).
+    push_event(&mut app, &ctx, a_sid, end(StopReason::Error));
+    assert!(app.unviewed.contains(&a_sid), "the row is marked");
+    assert!(app.errors.contains(&a_sid), "an error ending is the ⚠");
+
+    push_event(&mut app, &ctx, a_sid, end(StopReason::Stop));
+    assert!(app.unviewed.contains(&a_sid), "the ✔ stays");
+    assert!(
+        !app.errors.contains(&a_sid),
+        "a clean turn retires an older error"
+    );
+
+    // b_sid IS on screen. Its error still marks the row — the ⚠ is a state of
+    // the session, not a nudge for a turn nobody saw — but owes no ✔.
+    push_event(&mut app, &ctx, b_sid, end(StopReason::Error));
+    assert!(
+        !app.unviewed.contains(&b_sid),
+        "a turn ending in the session on screen owes no ✔"
+    );
+    assert!(
+        app.errors.contains(&b_sid),
+        "the ⚠ lands wherever the error ended, on screen included"
+    );
+
+    // The ending that carries no TurnEnd at all: a turn that died before any
+    // answer arrived (a provider that refused) bails out of the loop to
+    // `run_turn`, which emits `Error` — measured 2026-12-15 on a dead provider,
+    // where the list wore nothing because it listened for a TurnEnd that never
+    // came.
+    push_event(
+        &mut app,
+        &ctx,
+        a_sid,
+        AgentEvent::Error {
+            message: "the provider request failed before any answer arrived".into(),
+        },
+    );
+    assert!(
+        app.errors.contains(&a_sid),
+        "an error with no TurnEnd behind it marks the row the same way"
+    );
+}
+
+/// The held turn's badge: a paused row wears the pause mark — the two bars of
+/// `pause_glyph` — where a spinner would be, so the list does not claim work is
+/// moving while the turn is parked.
+#[test]
+fn a_paused_row_wears_the_pause_mark() {
+    let (mut app, _rx, ctx) = harness();
+    app.sessions = Arc::new(vec![SessionRow {
+        session: session(),
+        running: true,
+        paused: true,
+    }]);
+    open_the_group_of(&mut app, ".");
+    for _ in 0..3 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    let out = ctx.run_ui(raw_input(vec![]), |ui| app.render(ui));
+    let weak = ctx.global_style().visuals.weak_text_color();
+    let bars = out
+        .shapes
+        .iter()
+        .filter(|cs| match &cs.shape {
+            egui::Shape::Rect(r) => r.fill == weak && r.rect.width() < 24.0 && r.rect.min.x < 60.0,
+            _ => false,
+        })
+        .count();
+    out.drop_without_applying_deltas();
+    assert_eq!(
+        bars, 2,
+        "the held row wears the two-bar pause mark, got {bars} rects"
+    );
 }

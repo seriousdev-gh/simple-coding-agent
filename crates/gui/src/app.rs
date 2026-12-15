@@ -174,6 +174,70 @@ pub(super) fn pause_glyph(ui: &Ui, rect: egui::Rect, color: Color32) {
     );
 }
 
+/// The green a finished turn's ✔ wears: the same green the subagent panel
+/// gives an answered child (`SubagentEntry::state`).
+pub(super) const DONE_GREEN: Color32 = Color32::from_rgb(94, 168, 122);
+/// The amber a failed turn's ⚠ wears: the same amber the attention counter
+/// and the "?" badge are painted in.
+pub(super) const WARN_AMBER: Color32 = Color32::from_rgb(210, 153, 34);
+
+/// The done mark: a check stroke where a spinner would be, for a session whose
+/// turn ended while another was on screen. Painted as a path for the same
+/// reason `pause_glyph` is — the window's font is a subset and the "✔"
+/// codepoint is not in it. Drawn in the SQUARE inscribed in the rect, not the
+/// rect itself: the badge column is 18 wide and the row 13 tall, and a check
+/// stretched across both is a stretched check (the author's screenshot,
+/// 2026-12-15).
+pub(super) fn check_glyph(ui: &Ui, rect: egui::Rect, color: Color32) {
+    let side = rect.width().min(rect.height());
+    let sq = egui::Rect::from_center_size(rect.center(), egui::vec2(side, side));
+    let w = (side * 0.16).clamp(1.5, 2.5);
+    let pts = vec![
+        egui::pos2(sq.left() + side * 0.10, sq.top() + side * 0.52),
+        egui::pos2(sq.left() + side * 0.38, sq.top() + side * 0.76),
+        egui::pos2(sq.right() - side * 0.08, sq.top() + side * 0.24),
+    ];
+    ui.painter()
+        .add(egui::Shape::line(pts, egui::Stroke::new(w, color)));
+}
+
+/// The warning mark: a triangle with an exclamation point inside, for a
+/// session whose turn ended in an error. Shapes, not a glyph, for the same
+/// reason `pause_glyph` is; OUTLINED rather than filled because the "!" has
+/// to read against whatever the row is painted on, and a stroke always does.
+/// The same inscribed square as `check_glyph`: a triangle stretched to the
+/// badge column's 18 px is a wide flat triangle (the author's screenshot,
+/// 2026-12-15).
+pub(super) fn warn_glyph(ui: &Ui, rect: egui::Rect, color: Color32) {
+    let side = rect.width().min(rect.height());
+    let sq = egui::Rect::from_center_size(rect.center(), egui::vec2(side, side));
+    let w = (side * 0.11).clamp(1.2, 2.0);
+    let cx = sq.center().x;
+    let tri = vec![
+        egui::pos2(cx, sq.top() + side * 0.10),
+        egui::pos2(sq.left() + side * 0.05, sq.bottom() - side * 0.08),
+        egui::pos2(sq.right() - side * 0.05, sq.bottom() - side * 0.08),
+    ];
+    let p = ui.painter();
+    p.add(egui::Shape::convex_polygon(
+        tri,
+        Color32::TRANSPARENT,
+        egui::Stroke::new(w, color),
+    ));
+    p.add(egui::Shape::line_segment(
+        [
+            egui::pos2(cx, sq.top() + side * 0.38),
+            egui::pos2(cx, sq.top() + side * 0.58),
+        ],
+        egui::Stroke::new(w, color),
+    ));
+    p.add(egui::Shape::circle_filled(
+        egui::pos2(cx, sq.top() + side * 0.74),
+        w * 0.62,
+        color,
+    ));
+}
+
 // ---------------------------------------------------------------------------
 // App
 // ---------------------------------------------------------------------------
@@ -225,13 +289,14 @@ pub struct App {
     /// one still open while the same turn keeps running.
     ask_waiting: std::collections::HashMap<Uuid, String>,
     /// Sessions whose turn ended while this window was showing ANOTHER session,
-    /// until the person opens them: the list bolds their title, so a finished
-    /// turn is seen without unfolding every project. In memory only — a restart
-    /// is not a reading.
+    /// until the person opens them: the list bolds their title and wears a ✔
+    /// (`check_glyph`), so a finished turn is seen without unfolding every
+    /// project. In memory only — a restart is not a reading.
     unviewed: HashSet<Uuid>,
-    /// Sessions whose last turn ended in an error while this window was showing
-    /// another session, until the person opens them: the list's attention
-    /// counter. Same life as `unviewed`: opening a session reads it.
+    /// Sessions whose last turn ended in an error, until it is retired: the
+    /// list's attention counter and a ⚠ (`warn_glyph`) on the row — marked
+    /// wherever the error ended, the session on screen included. A later turn
+    /// ending clean retires it, and so does opening the session.
     errors: HashSet<Uuid>,
     /// The width the header's right cluster (gear + build stamp) covered in
     /// the previous frame: the open session's context label is handed

@@ -241,15 +241,18 @@ impl App {
     /// switch and the search box.
     fn sessions_header(&mut self, ui: &mut Ui) {
         // The attention counter: how many sessions of the half being shown
-        // wait for an answer or ended with an error. Computed over the whole
-        // list, not the painted rows: a session folded away still counts.
+        // carry a mark to look at — a turn that ended, a question, an error.
+        // Computed over the whole list, not the painted rows: a session
+        // folded away still counts, and a session in two sets is one session.
         let want_deleted = self.session_list == SessionList::Deleted;
         let attention: usize = self
             .sessions
             .iter()
             .filter(|r| r.session.archived == want_deleted)
             .filter(|r| {
-                self.errors.contains(&r.session.id) || self.ask_waiting.contains_key(&r.session.id)
+                self.unviewed.contains(&r.session.id)
+                    || self.errors.contains(&r.session.id)
+                    || self.ask_waiting.contains_key(&r.session.id)
             })
             .count();
         ui.horizontal(|ui| {
@@ -261,7 +264,8 @@ impl App {
                         .color(egui::Color32::from_rgb(210, 153, 34)),
                 )
                 .on_hover_text(format!(
-                    "{attention} session(s) wait for your answer or ended with an error"
+                    "{attention} session(s) finished a turn, wait for your answer \
+                     or ended with an error"
                 ));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -326,11 +330,13 @@ impl App {
         filter: &str,
     ) -> bool {
         // The counter a group's header wears: rows of this group
-        // that wait for an answer or ended with an error.
+        // that carry a mark to look at — a turn that ended, a question, an error.
         let group_attention = ranked[span.1..span.1 + span.2]
             .iter()
             .filter(|(_, r)| {
-                self.errors.contains(&r.session.id) || self.ask_waiting.contains_key(&r.session.id)
+                self.unviewed.contains(&r.session.id)
+                    || self.errors.contains(&r.session.id)
+                    || self.ask_waiting.contains_key(&r.session.id)
             })
             .count();
         let root = self.project_root_cached(&row.session.cwd);
@@ -377,8 +383,8 @@ impl App {
                             .color(egui::Color32::from_rgb(210, 153, 34)),
                     )
                     .on_hover_text(format!(
-                        "{group_attention} session(s) in this project \
-                                     wait for your answer or ended with an error"
+                        "{group_attention} session(s) in this project finished \
+                                     a turn, wait for your answer or ended with an error"
                     ));
                 }
             });
@@ -578,6 +584,19 @@ impl App {
                 // looks inert while the agent streams
                 egui::Spinner::new().size(13.0).paint_at(ui, badge);
             }
+        } else if self.errors.contains(&s.id) {
+            // A turn that ended in an error, wherever it ended — the row
+            // on screen included: the warning wears where a spinner would,
+            // and retires on open or when a later turn ends clean.
+            warn_glyph(ui, badge, WARN_AMBER);
+            ui.interact(badge, ui.scope_id().with(("warn", s.id)), Sense::hover())
+                .on_hover_text("the turn ended with an error");
+        } else if unviewed_here {
+            // A turn that ended while another session was on screen: the
+            // check is the bold title's twin — both retire on open.
+            check_glyph(ui, badge, DONE_GREEN);
+            ui.interact(badge, ui.scope_id().with(("done", s.id)), Sense::hover())
+                .on_hover_text("the turn ended while another session was on screen");
         }
         ui.advance_cursor_after_rect(egui::Rect::from_min_max(
             egui::pos2(left, top),

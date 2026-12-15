@@ -218,12 +218,21 @@ impl Args {
             // double-click does not: Explorer starts a process with the exe's own
             // folder as the working directory, so for that case the repo is read
             // out of where this binary stands — <repo>/target/release/itself.
+            // Between that and the bare cwd, the walk up from the cwd: a helper
+            // run from a subdirectory with a copied exe still finds the repo it
+            // was built in, when that repo has the `run/` the walk looks for.
             match std::env::current_dir() {
                 Ok(dir) if looks_like_repo(&dir) => dir,
                 _ => std::env::current_exe()
                     .ok()
                     .and_then(|exe| repo_from_exe(&exe))
-                    .or_else(|| std::env::current_dir().ok())
+                    .or_else(|| {
+                        std::env::current_dir().ok().and_then(|dir| {
+                            dir.ancestors()
+                                .find(|a| looks_like_repo(a))
+                                .map(|p| p.to_path_buf())
+                        })
+                    })
                     .unwrap_or_else(|| PathBuf::from(".")),
             }
         });
@@ -244,10 +253,27 @@ fn looks_like_repo(dir: &Path) -> bool {
     dir.join("Cargo.toml").is_file() && dir.join("run").is_dir()
 }
 
-/// `<repo>` from `<repo>/target/release/go_run_yourself.exe`, when that is a repo.
+/// `<repo>` from `<repo>/target/release/go_run_yourself.exe`, when the three
+/// levels up hold a manifest. The manifest is the mark, NOT `run/`: an exe
+/// standing in a checkout's own `target/release` claims that checkout, and a
+/// checkout that never ran the app has no `run/` yet — declining on its
+/// absence left a double-clicked worktree resolving to the exe's own folder
+/// and doubling every path (field case 2026-12-15). `run/` is created at
+/// install time, so demanding it here would be circular.
 fn repo_from_exe(exe: &Path) -> Option<PathBuf> {
     let repo = exe.parent()?.parent()?.parent()?;
-    looks_like_repo(repo).then(|| repo.to_path_buf())
+    repo.join("Cargo.toml")
+        .is_file()
+        .then(|| repo.to_path_buf())
+}
+
+/// `run/` at the repo root, created when absent: the install target's home,
+/// gitignored (`/run`), and the mark `looks_like_repo` looks for on the next
+/// run. A checkout that never ran the app has none — the double-click's repo
+/// fallback used to decline on its absence (field case 2026-12-15), and the
+/// copy at install time runs after the window is closed.
+fn ensure_run_dir(repo: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(repo.join("run"))
 }
 
 /// A restart asked for by pressing the helper itself — double-clicked in
@@ -680,6 +706,17 @@ fn run(args: &Args) -> Result<i32, Fail> {
     if let Some(why) = blocked {
         log(&args.log, &format!("REFUSED: {why}"));
         return Err(Fail::Busy(why));
+    }
+
+    // --- 0. the install target's home, created before anything dies --------
+    // Past the refusal (a refusal leaves the machine as it was found) and
+    // before the build: a press must never reach the close step over a missing
+    // directory, and the NEXT run's cwd check finds the repo it is in.
+    if let Err(e) = ensure_run_dir(&args.repo) {
+        return Err(Fail::Failed(format!(
+            "cannot create {}: {e}",
+            args.repo.join("run").display()
+        )));
     }
 
     // --- 1. cargo decides what is fresh; past this point something dies -----

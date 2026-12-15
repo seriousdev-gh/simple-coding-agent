@@ -598,17 +598,37 @@ impl App {
             }
             // A turn ending while this window shows another session
             // is the moment the list owes a signal: the finished row
-            // (bold) and, when it ended in an error, the attention
-            // counter. A turn ending in the session on screen is read
-            // as it ends and claims nothing.
+            // (bold + ✔) and, when it ended in an error, the ⚠ and the
+            // attention counter. The ✔ claims nothing in the session on
+            // screen — it is being read as it ends; the ⚠ lands wherever
+            // the error ended, the list owing the word either way.
             AgentEvent::TurnEnd { stop_reason, .. } => {
                 let shown = self.active.as_ref().is_some_and(|a| a.session.id == sid);
                 if !shown {
                     self.unviewed.insert(sid);
-                    if matches!(stop_reason, StopReason::Error) {
-                        self.errors.insert(sid);
-                    }
                 }
+                if matches!(stop_reason, StopReason::Error) {
+                    self.errors.insert(sid);
+                } else {
+                    // A later turn that ended clean retires an older
+                    // error: the row's mark says what the LAST turn
+                    // did, not the worst one ever seen.
+                    self.errors.remove(&sid);
+                }
+            }
+            // The same ending as `TurnEnd { Error }`, minus the event: a
+            // turn that died before any answer arrived (a provider that
+            // refused, a stream that never opened) bails out of the loop
+            // to `run_turn`, which emits THIS instead — measured 2026-12-15
+            // on a dead provider, where the list wore nothing because it
+            // listened for the TurnEnd that never came. It marks the row
+            // exactly the way the arm above does.
+            AgentEvent::Error { .. } => {
+                let shown = self.active.as_ref().is_some_and(|a| a.session.id == sid);
+                if !shown {
+                    self.unviewed.insert(sid);
+                }
+                self.errors.insert(sid);
             }
             // The answer IS the tool result, so the question stops
             // being open the moment it lands — even though the turn

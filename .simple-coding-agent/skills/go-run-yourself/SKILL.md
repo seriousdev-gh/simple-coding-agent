@@ -176,14 +176,18 @@ is not surprised by the auto-continuation.
 - The relaunched window has no `Active` until the worker answers `OpenSession`
   - both commands are queued before the first frame, so the ordering is
   already right; do not "fix" it with a sleep.
-- **A double-click in a checkout that has no `run/` yet restarts the WRONG path, and
-  says so only in the paths it prints.** `looks_like_repo` (relauncher `main.rs`)
-  demands `Cargo.toml` AND `run/`; without `run/` the binary-path fallback declines
-  and `--repo` stays what Explorer set — the exe's own folder. Cargo still builds (it
-  walks UP to the real workspace) and answers success, then the helper reports «cargo
-  reported success but … is missing» (exit 3, nothing destroyed). Field case
-  2026-12-04: double-clicked one minute before `run/` was created. Fix: pass
-  `--repo <repo>` explicitly, or create `run/` first.
+- **A double-click in a checkout that has no `run/` yet used to restart the
+  WRONG path** (field cases 2026-12-04, and 2026-12-15 in a fresh worktree):
+  the exe-path fallback demanded `Cargo.toml` AND `run/`, declined without
+  `run/`, and `--repo` stayed what Explorer set — the exe's own folder. Cargo
+  still built (it walks UP to the real workspace) and answered success, then
+  the helper reported «cargo reported success but … is missing» (exit 3,
+  nothing destroyed). FIXED 2026-12-15: the fallback demands the manifest
+  only, and `run/` is created at install time (step 0, before the build), so
+  every checkout grows it on the first press; a helper run from a subdirectory
+  with a copied exe walks up from the cwd as the last resort. What remains: an
+  exe copied OUT of the repo's `target/release`, run from a directory that is
+  not under the repo — pass `--repo`.
 - **A pressed helper restarts the session a LIVE window published.** The app writes
   `open: null` when it exits (`publish_running(&daemon, None)`, `gui/src/main.rs:299`),
   so double-clicking AFTER closing the window prints `(none published)` and the
