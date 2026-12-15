@@ -5,6 +5,7 @@
 // from the disk: a frame must not block on a directory read.
 
 use super::*;
+use harness_core::text::take_graphemes;
 
 impl App {
     pub(super) fn side_panel(&mut self, ui: &mut Ui) {
@@ -335,23 +336,36 @@ fn changes_tab(ui: &mut Ui, a: &mut Active, cmds: &mut Vec<UiCmd>) {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 for f in list.files {
-                    let rt = if f.status == '?' {
-                        RichText::new(shorten(&f.path, 44))
-                            .small()
-                            .color(Color32::from_rgb(210, 153, 34))
-                    } else {
-                        RichText::new(shorten(&f.path, 44)).small()
-                    };
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(f.status.to_string()).weak().small());
+                        // The path gets the width the row has left after the
+                        // status character and the counts: a wide panel shows
+                        // the whole path, a narrow one cuts it at the edge.
+                        // The old fixed 44-grapheme cap did the opposite —
+                        // truncated wide panels and could overflow narrow
+                        // ones, for 44 graphemes measure whatever they
+                        // measure in whatever font the panel wears.
+                        let small = ui.style().text_styles[&egui::TextStyle::Small].clone();
+                        let status_text = f.status.to_string();
+                        let delta_text = format!("+{} −{}", f.adds, f.dels);
+                        let gap = ui.spacing().item_spacing.x;
+                        let budget = (ui.available_width()
+                            - measure_one_line(ui, &status_text, &small)
+                            - measure_one_line(ui, &delta_text, &small)
+                            - 2.0 * gap)
+                            .max(0.0);
+                        let shown = shorten_to_width(ui, &f.path, &small, budget);
+                        let rt = if f.status == '?' {
+                            RichText::new(shown)
+                                .small()
+                                .color(Color32::from_rgb(210, 153, 34))
+                        } else {
+                            RichText::new(shown).small()
+                        };
+                        ui.label(RichText::new(status_text).weak().small());
                         let link = ui
                             .link(rt)
                             .on_hover_text(format!("{}  +{} −{}", f.path, f.adds, f.dels));
-                        ui.label(
-                            RichText::new(format!("+{} −{}", f.adds, f.dels))
-                                .weak()
-                                .small(),
-                        );
+                        ui.label(RichText::new(delta_text).weak().small());
                         // The comparison the LIST was measured from, so
                         // the two copies opened here are the two the row
                         // counted, not wherever HEAD moved to meanwhile.
@@ -364,6 +378,43 @@ fn changes_tab(ui: &mut Ui, a: &mut Active, cmds: &mut Vec<UiCmd>) {
                 }
             });
     }
+}
+
+/// The path cut to the width the row has left for it: the longest prefix
+/// that still leaves room for the `…`, or nothing at all when even the
+/// ellipsis is wider than the budget. The cut lands on a grapheme boundary
+/// — a combining mark or a ZWJ sequence must not lose its base — and the
+/// search is over MEASURED galley widths, so the cut happens where the
+/// pixels run out and not where a character count guesses.
+///
+/// `layout_no_wrap` memoizes its galleys and a settled panel re-measures
+/// the same prefixes every frame, so the binary search costs its first
+/// frame only.
+pub(super) fn shorten_to_width(ui: &Ui, path: &str, font: &FontId, budget_px: f32) -> String {
+    let width = |s: &str| measure_one_line(ui, s, font);
+    if width(path) <= budget_px {
+        return path.to_string();
+    }
+    if width("…") > budget_px {
+        return String::new();
+    }
+    // The whole path does not fit: binary-search the longest grapheme
+    // prefix whose `prefix…` does. A longer prefix never measures narrower
+    // than a shorter one, so the predicate is monotone and the search is
+    // sound; the ellipsis fits (checked above), so a cut always exists.
+    let mut lo = 0;
+    let mut hi = path.chars().count(); // graphemes never outnumber chars
+    let mut best = 0;
+    while lo <= hi {
+        let mid = (lo + hi) / 2;
+        if width(&format!("{}…", take_graphemes(path, mid).0)) <= budget_px {
+            best = mid;
+            lo = mid + 1;
+        } else {
+            hi = mid.saturating_sub(1);
+        }
+    }
+    format!("{}…", take_graphemes(path, best).0)
 }
 
 /// What to compare — working tree, one branch, or one commit — asked about

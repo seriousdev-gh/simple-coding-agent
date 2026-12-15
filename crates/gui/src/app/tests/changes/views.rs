@@ -266,3 +266,176 @@ fn two_tabs_of_one_file_are_answered_by_their_own_comparison() {
         "the first answer stayed with the tab that received it"
     );
 }
+
+/// A path far longer than any panel shows at once — the subject of the two
+/// width tests below and of the cut they assert on.
+const LONG_PATH: &str = "crates/gui/src/app/side_panel/is/a/reasonably/deep/path/that/no/fixed/count/should/cut/the_changes_list_row.rs";
+
+/// An open session whose Changes tab holds one long-pathed file: the row all
+/// three width tests look at. The list arrives through the worker's channel,
+/// the way git's answer does.
+fn changes_tab_with_one_long_file(app: &mut App) {
+    use harness_core::git::{ChangesFile, ChangesTarget, Comparison};
+    let sid = Uuid::new_v4();
+    app.active = Some(Active::new(ActiveInit {
+        session: Session {
+            id: sid,
+            ..session()
+        },
+        msgs: vec![],
+        running: false,
+        retry: false,
+    }));
+    {
+        let a = app.active.as_mut().unwrap();
+        a.tab = SideTab::Changes;
+        a.head = Some(HeadRef {
+            branch: Some("work".into()),
+            short: "abcd1234".into(),
+            hash: "abcd1234".into(),
+            base: None,
+        });
+    }
+    let (tx, rx) = crossbeam_channel::unbounded::<UiMsg>();
+    tx.send(UiMsg::Changes {
+        sid,
+        pick: ChangesTarget::Uncommitted,
+        cmp: Comparison::Working {
+            from: "HEAD".into(),
+        },
+        files: vec![ChangesFile {
+            path: LONG_PATH.into(),
+            status: 'M',
+            adds: 12,
+            dels: 3,
+        }],
+        detail: None,
+    })
+    .unwrap();
+    app.msg_rx_replace(&rx);
+}
+
+/// The cut follows the WIDTH the panel gives it, not a fixed character count:
+/// the old 44-grapheme cap truncated a wide panel that had room for the whole
+/// path and could overflow a narrow one — 44 graphemes measure whatever they
+/// measure, in whatever font the panel wears. The budget is spent on pixels:
+/// a wider budget shows more of the path, and what is shown always fits.
+#[test]
+fn the_path_cut_follows_the_width_it_is_given() {
+    let (_app, _rx, ctx) = harness();
+    ctx.run_ui(raw_input(vec![]), |ui| {
+        let font = ui.style().text_styles[&egui::TextStyle::Small].clone();
+        let whole = side_panel::shorten_to_width(ui, LONG_PATH, &font, 5000.0);
+        assert_eq!(whole, LONG_PATH, "a budget that fits shows the path whole");
+        let wide = side_panel::shorten_to_width(ui, LONG_PATH, &font, 220.0);
+        let narrow = side_panel::shorten_to_width(ui, LONG_PATH, &font, 110.0);
+        for cut in [&wide, &narrow] {
+            assert!(
+                cut.ends_with('…'),
+                "a budget that does not fit cuts with the ellipsis: {cut:?}"
+            );
+            assert!(
+                LONG_PATH.starts_with(cut.trim_end_matches('…')),
+                "the cut is a prefix of the path: {cut:?}"
+            );
+        }
+        assert!(
+            wide.chars().count() > narrow.chars().count(),
+            "the wider budget shows more of the path: {wide:?} vs {narrow:?}"
+        );
+        assert!(
+            measure_one_line(ui, &narrow, &font) <= 110.5,
+            "and the cut really fits the budget it was given"
+        );
+        let tiny = side_panel::shorten_to_width(ui, LONG_PATH, &font, 1.0);
+        assert!(
+            tiny.is_empty() || measure_one_line(ui, &tiny, &font) <= 1.5,
+            "a budget too small for the ellipsis itself shows nothing: {tiny:?}"
+        );
+    })
+    .drop_without_applying_deltas();
+}
+
+/// The row in the panel at its default width: the path does not fit, so it is
+/// painted CUT — wider than the old fixed cap ever allowed — with the status
+/// character and the counts still on the row, inside the window.
+#[test]
+fn a_long_path_is_cut_to_the_panel_and_the_counts_stay() {
+    let (mut app, _rx, ctx) = harness();
+    changes_tab_with_one_long_file(&mut app);
+    for _ in 0..3 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    let out = ctx.run_ui(raw_input(vec![]), |ui| app.render(ui));
+    let texts = painted_text(&out);
+    let cut = texts
+        .iter()
+        .find(|t| t.ends_with('…') && LONG_PATH.starts_with(t.trim_end_matches('…')))
+        .cloned()
+        .unwrap_or_else(|| panic!("the path is painted cut at the panel's edge: {texts:?}"));
+    assert!(
+        !texts.iter().any(|t| t == LONG_PATH),
+        "the whole path does not fit the default panel: {texts:?}"
+    );
+    assert!(
+        cut.trim_end_matches('…').chars().count() > 44,
+        "and the cut is WIDER than the old fixed 44-grapheme cap: {cut:?}"
+    );
+    // The row's geometry: the counts sit after the cut, not under it, and the
+    // row does not run past the window's right edge.
+    let cut_rects = text_rects(&out, &cut);
+    let delta_rects = text_rects(&out, "+12 −3");
+    out.drop_without_applying_deltas();
+    assert_eq!(
+        cut_rects.len(),
+        1,
+        "the cut path is painted once: {texts:?}"
+    );
+    assert_eq!(
+        delta_rects.len(),
+        1,
+        "the counts stay on the row: {texts:?}"
+    );
+    assert!(
+        cut_rects[0].right() <= delta_rects[0].left() + 0.5,
+        "the counts sit after the cut, not under it: {cut_rects:?} vs {delta_rects:?}"
+    );
+    assert!(
+        delta_rects[0].right() <= 1180.0,
+        "the row does not overflow the window: {delta_rects:?}"
+    );
+}
+
+/// The same row in a WIDE panel: the whole path is painted — the cut follows
+/// the width in both directions. The panel renders at the size it persisted
+/// from the previous frame, so the test writes that size the way a drag would
+/// have left it: the id is the root scope salted with the panel's name.
+#[test]
+fn a_wide_panel_shows_the_whole_path() {
+    let (mut app, _rx, ctx) = harness();
+    changes_tab_with_one_long_file(&mut app);
+    let mut scope = egui::Id::NULL;
+    let out = ctx.run_ui(raw_input(vec![]), |ui| {
+        scope = ui.scope_id();
+        app.render(ui)
+    });
+    out.drop_without_applying_deltas();
+    ctx.data_mut(|d| {
+        d.insert_persisted(
+            scope.with("side"),
+            egui::PanelState {
+                outer_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 760.0)),
+            },
+        )
+    });
+    for _ in 0..2 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    let out = ctx.run_ui(raw_input(vec![]), |ui| app.render(ui));
+    let texts = painted_text(&out);
+    out.drop_without_applying_deltas();
+    assert!(
+        texts.iter().any(|t| t == LONG_PATH),
+        "the 900 px panel shows the whole path: {texts:?}"
+    );
+}
