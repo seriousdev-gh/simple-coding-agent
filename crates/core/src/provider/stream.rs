@@ -146,6 +146,14 @@ impl ProviderClient {
                 },
             );
         }
+        // Raw wire dump, off unless `SCA_RAW_STREAM` names a directory: the
+        // parsed blocks in daemon.db cannot answer "what did the server
+        // actually stream", and a tool-call argument that vanished needs
+        // exactly that answer. One file per attempt, every line as it comes
+        // off the socket. A forensic switch never takes the app down: any
+        // failure here leaves the stream running without a dump.
+        let mut dump = std::env::var_os("SCA_RAW_STREAM")
+            .and_then(|dir| open_raw_dump(std::path::Path::new(&dir), &self.base_url, &req.model));
 
         let mut stream = resp.bytes_stream();
         // Bytes, not String: a multi-byte UTF-8 sequence can straddle TCP
@@ -216,6 +224,9 @@ impl ProviderClient {
                     }
                     while let Some(pos) = buf.iter().position(|&c| c == b'\n') {
                         let raw: Vec<u8> = buf.drain(..=pos).collect();
+                    if let Some(f) = dump.as_mut() {
+                        let _ = std::io::Write::write_all(f, &raw);
+                    }
                         // Decode whole lines: no chunk-boundary corruption.
                         let line = String::from_utf8_lossy(&raw).trim().to_string();
                         let Some(data) = line.strip_prefix("data:") else { continue };
@@ -328,6 +339,15 @@ impl ProviderClient {
             }
         }
 
+        // The tail without its newline: whatever broke the loop left bytes
+        // on the wire, and a dump that stops at the last \n would hide
+        // exactly the mid-answer cut it exists for.
+        if let Some(f) = dump.as_mut()
+            && !buf.is_empty()
+        {
+            let _ = std::io::Write::write_all(f, &buf);
+        }
+
         // A stream that closes without `[DONE]` and without a `finish_reason`
         // did not finish - the server or the wire dropped it mid-answer. By
         // content alone it looks exactly like a normal stop, and that is what
@@ -359,7 +379,18 @@ impl ProviderClient {
             // then reads as string content. The strict parse still sees the
             // whole text — a payload whose residue sits inside a quoted value
             // is valid JSON and is cleaned per value instead.
-            let head = &args[..crate::repetition::loop_marker_cut(&args)];
+            let head_end = crate::repetition::loop_marker_cut(&args);
+            let head = &args[..head_end];
+            // Grammar residue AFTER a complete document is the silent case:
+            // the head parses, `sanitized == parsed`, and nothing would flag
+            // that the tail — possibly the only place an intended value lived
+            // (a live case: an `offset` that arrived only inside the leaked
+            // grammar) — was dropped. The arguments are then not what the
+            // model streamed, so they carry the same flags as a value trim:
+            // the reader is told, the mutator is refused.
+            let grammar_cut = (head_end < args.len()).then(|| {
+                format!("leaked call grammar after byte {head_end} of the arguments was dropped")
+            });
             // A backslash JSON refuses (`\U`, `\d`, a lone tail) would fail the
             // whole payload, so it is doubled first and the model's own
             // characters survive; every repair below works on that text.
@@ -371,30 +402,35 @@ impl ProviderClient {
             });
             let sanitized = parsed.as_ref().map(crate::repetition::sanitize_args_value);
             // "repaired" = the final arguments are NOT what the model
-            // literally streamed: a structural repair, or a value trimmed of
-            // loop residue (a mid-body trim of an edit's PUT block is exactly
-            // the silent-partial-mutation the agent gate must refuse). An
-            // escape repair is deliberately NOT that: the decoded value holds
-            // every character the model typed, only its JSON text gained a
-            // backslash, so the call runs instead of being refused for a
-            // quoting slip the harness can answer faithfully.
+            // literally streamed: a structural repair, a grammar tail dropped
+            // at its marker, or a value trimmed of loop residue (a mid-body
+            // trim of an edit's PUT block is exactly the silent-partial-
+            // mutation the agent gate must refuse). An escape repair is
+            // deliberately NOT that: the decoded value holds every character
+            // the model typed, only its JSON text gained a backslash, so the
+            // call runs instead of being refused for a quoting slip the
+            // harness can answer faithfully.
             let repaired = match (&sanitized, &parsed) {
                 (Some(s), Some(p)) => *s != *p,
                 (None, _) => true,
                 _ => false,
-            };
+            } || grammar_cut.is_some();
             // WHY the call was rebuilt — the words the refusal and the notice
             // print. The watchdog's own description wins when it cut (it knows
-            // the byte and the repeat count); the two remaining ways a value
-            // stops being what was streamed are named here, because a call that
-            // merely arrived unparsable used to be told a loop had cut it.
+            // the byte and the repeat count); then the grammar cut (it knows
+            // the byte the tail was dropped at); the two remaining ways a
+            // value stops being what was streamed are named here, because a
+            // call that merely arrived unparsable used to be told a loop had
+            // cut it.
             let cut = cuts.remove(&idx).or_else(|| {
-                repaired.then(|| {
-                    if parsed.is_some() {
-                        "a value carried leaked call grammar and was trimmed at it".to_string()
-                    } else {
-                        "the streamed arguments were not valid JSON".to_string()
-                    }
+                grammar_cut.clone().or_else(|| {
+                    repaired.then(|| {
+                        if parsed.is_some() {
+                            "a value carried leaked call grammar and was trimmed at it".to_string()
+                        } else {
+                            "the streamed arguments were not valid JSON".to_string()
+                        }
+                    })
                 })
             });
             let arguments: Value = sanitized
@@ -466,4 +502,32 @@ impl ProviderClient {
             fail: None,
         })
     }
+}
+
+/// One raw SSE dump file: the directory (created if missing), named by start
+/// time and a random suffix so concurrent streams never collide. The header
+/// says which request produced it; every line that comes off the socket
+/// follows verbatim, because the dump exists to answer what the wire carried,
+/// not what survived parsing. `SCA_RAW_STREAM` is read by the caller, which
+/// turns this into one file per attempt.
+pub(super) fn open_raw_dump(
+    dir: &std::path::Path,
+    base_url: &str,
+    model: &str,
+) -> Option<std::fs::File> {
+    std::fs::create_dir_all(dir).ok()?;
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let path = dir.join(format!(
+        "{millis}-{}.sse",
+        &uuid::Uuid::new_v4().simple().to_string()[..8]
+    ));
+    let mut file = std::fs::File::create(&path).ok()?;
+    let _ = std::io::Write::write_all(
+        &mut file,
+        format!("# raw SSE dump  {base_url}  model={model}\n").as_bytes(),
+    );
+    Some(file)
 }

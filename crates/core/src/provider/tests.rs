@@ -1050,3 +1050,109 @@ fn a_huge_error_body_is_cut_to_a_readable_excerpt() {
         "a short body keeps its words, folded"
     );
 }
+
+/// The silent case the flags exist for: a COMPLETE JSON document followed by
+/// leaked call grammar that was carrying the model's real `offset`. The head
+/// parses, so the old logic flagged nothing — the call ran with a default the
+/// model never asked for, and the transcript kept no trace of the dropped
+/// tail. Now it is flagged like any other reconstruction: the reader is told
+/// (args_cut), and the agent gate can refuse it for a mutating tool.
+#[tokio::test]
+async fn a_grammar_tail_after_a_complete_document_is_flagged() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let args = "{\"path\":\"crates/gui/src/app.rs\"}";
+    let expected_byte = args.len();
+    let server = tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut scratch = [0u8; 4096];
+        let _ = sock.read(&mut scratch).await;
+        sock.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n")
+            .await
+            .unwrap();
+        let line = |v: serde_json::Value| format!("data: {v}\n\n");
+        // one complete document,
+        sock.write_all(
+            line(json!({"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_x","function":{"name":"read","arguments":args}}]}}]})).as_bytes(),
+        )
+        .await
+        .unwrap();
+        // then the leaked grammar holding the offset. ONE copy: below
+        // ARGS_MIN_REPS, so the repetition watchdog must not fire.
+        sock.write_all(
+            line(json!({"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\n</parameter\n<parameter=offset\n325"}}]}}]})).as_bytes(),
+        )
+        .await
+        .unwrap();
+        sock.write_all(
+            b"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+        )
+        .await
+        .unwrap();
+        let _ = sock.shutdown().await;
+    });
+    let provider = Provider {
+        context_window: 128_000,
+        id: uuid::Uuid::new_v4(),
+        name: "mock".into(),
+        base_url: format!("http://{addr}/v1"),
+        api_key: None,
+        model: "m".into(),
+        is_default: false,
+        created_at: chrono::Utc::now(),
+    };
+    let client = ProviderClient::new(&provider).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let req = ChatRequest {
+        model: "m".into(),
+        messages: vec![],
+        tools: vec![],
+        temperature: None,
+        max_tokens: None,
+        extra: None,
+    };
+    let outcome = client
+        .stream_chat(&req, &tx, &CancellationToken::new())
+        .await
+        .unwrap();
+    server.abort();
+    let call = outcome
+        .blocks
+        .iter()
+        .find_map(|b| match b {
+            ContentBlock::ToolCall { call } => Some(call),
+            _ => None,
+        })
+        .expect("the call survived");
+    assert_eq!(call.arguments["path"], "crates/gui/src/app.rs");
+    assert!(
+        call.arguments.get("offset").is_none(),
+        "the offset lived in the dropped tail"
+    );
+    assert!(call.repaired, "a dropped grammar tail is a reconstruction");
+    let why = call.args_cut.as_deref().expect("the cause is recorded");
+    assert!(why.contains("leaked call grammar"), "{why}");
+    assert!(why.contains(&format!("byte {expected_byte}")), "{why}");
+}
+
+/// The forensic switch's file side: one header line naming the request, then
+/// the wire verbatim. The helper takes the directory as a parameter because
+/// the env is process-global and these tests run in parallel.
+#[test]
+fn the_raw_dump_writes_its_header_into_the_named_directory() {
+    let dir = std::env::temp_dir().join(format!("sca-raw-dump-{}", uuid::Uuid::new_v4()));
+    let mut f = super::stream::open_raw_dump(&dir, "http://mock/v1", "m").expect("the dump opens");
+    std::io::Write::write_all(&mut f, b"data: {\"choices\":[]}\n").unwrap();
+    drop(f);
+    let files: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 1, "one file per stream");
+    let content = std::fs::read_to_string(&files[0]).unwrap();
+    assert!(content.starts_with("# raw SSE dump"), "{content}");
+    assert!(content.contains("model=m"), "{content}");
+    assert!(content.contains("data: {"), "{content}");
+    std::fs::remove_dir_all(&dir).ok();
+}
