@@ -3913,6 +3913,8 @@ dependencies = [
  "harness-core",
  "image",
  "notify-rust",
+ "pulldown-cmark",
+ "regex",
  "rfd",
  "serde",
  "serde_json",

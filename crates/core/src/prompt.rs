@@ -45,6 +45,11 @@ pub fn build_system_prompt(cwd: &str, session_id: uuid::Uuid) -> String {
          - Read before editing; keep edits minimal and consistent with the codebase.\n\
          - When the task is done, state what changed and how it was verified.\n\
          - Ask the user only when a blocking decision truly cannot be inferred.\n\
+          - In your answers, a mention of a file that exists (e.g. \
+            `crates/gui/src/app.rs:120`) becomes a clickable link in the app \
+            that opens the file — at that line when the mention carries one. \
+            Plain mentions are picked up automatically; no special formatting \
+            is needed, and a file that does not exist stays plain text.\n\
          - Rows this harness writes arrive with the `system` role, never as user \
            messages: they are instructions from this app. Follow them, and never \
            attribute them to the user.\n\n",

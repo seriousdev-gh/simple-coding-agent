@@ -43,6 +43,10 @@ pub(super) fn chat_body(
     // Rewind submissions are applied after the loop: mutating a.msgs while
     // iterating it is a borrow error, and an out-of-loop action queue is the
     // same pattern the tab bar uses.
+    // File-mention clicks, applied after the loop for the same reason the
+    // rewinds are: `open_file` takes `&mut Active` and the loop holds a borrow
+    // of `a.msgs`.
+    let mut file_opens: Vec<(String, Option<usize>)> = Vec::new();
     let mut rewind: Option<(usize, Uuid, String)> = None;
     for (i, m) in a.msgs.iter().enumerate() {
         let (label, color) = match m.who {
@@ -161,7 +165,16 @@ pub(super) fn chat_body(
                         .map(|id| egui::Id::unique(("md", id)))
                         .unwrap_or_else(|| egui::Id::unique(("md", i)));
                     ui.push_id(scope, |ui| {
-                        chat_markdown(ui, cm_cache, &m.text);
+                        let clicked =
+                            chat_markdown(ui, cm_cache, &m.text, &mut a.file_links, &a.session.cwd);
+                        for dest in clicked {
+                            // A destination that is not a file mention (a real
+                            // web link never reaches the hook table — only the
+                            // rewritten ones are registered) is skipped.
+                            if let Some((path, line)) = parse_dest(&dest) {
+                                file_opens.push((path, line));
+                            }
+                        }
                     });
                 }
                 _ => {
@@ -239,6 +252,14 @@ pub(super) fn chat_body(
                 });
         }
         ui.add_space(6.0);
+    }
+    // A file-mention click opens its file in a tab — after the loop, like the
+    // rewinds below: `open_file` takes `&mut Active`.
+    for (path, line) in file_opens {
+        let dark = ui.style().visuals.dark_mode;
+        a.open_file(path, line, dark, &mut |c| {
+            let _ = tx.send(c);
+        });
     }
     ask_card(ui, a, tx);
     if let Some((i, mid, text)) = rewind {

@@ -189,6 +189,9 @@ mod copy_selection;
 /// message's own markdown, off one menu.
 mod copy_button;
 
+/// Clickable file mentions: the scan that paints them, the colour they wear,
+/// and the click that opens the file in a tab.
+mod file_links;
 /// The plan panel: what a row says, and the number it is addressed by.
 mod todo_panel;
 

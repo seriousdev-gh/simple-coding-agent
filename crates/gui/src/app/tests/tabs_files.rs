@@ -40,7 +40,7 @@ fn side_panel_messages_update_active() {
     app.active
         .as_mut()
         .unwrap()
-        .open_file("x.txt".into(), false, &mut |c| cmds.push(c));
+        .open_file("x.txt".into(), None, false, &mut |c| cmds.push(c));
     assert!(matches!(cmds.as_slice(), [UiCmd::FileContent { path, .. }] if path == "x.txt"));
     tx.send(UiMsg::FileContent {
         sid,
@@ -125,12 +125,12 @@ fn file_tabs_open_focus_and_close() {
         })
     });
     let mut cmds = vec![];
-    a.open_file("a.txt".into(), false, &mut |c| cmds.push(c));
-    a.open_file("b.txt".into(), false, &mut |c| cmds.push(c));
+    a.open_file("a.txt".into(), None, false, &mut |c| cmds.push(c));
+    a.open_file("b.txt".into(), None, false, &mut |c| cmds.push(c));
     assert_eq!(a.tabs.len(), 3); // chat + 2 files
     assert_eq!(a.tab_ix, 2);
     // reopening an existing file focuses it, no duplicate fetch
-    a.open_file("a.txt".into(), false, &mut |c| cmds.push(c));
+    a.open_file("a.txt".into(), None, false, &mut |c| cmds.push(c));
     assert_eq!(a.tab_ix, 1);
     assert_eq!(cmds.len(), 2, "one FileContent per distinct file");
     a.close_tab(1); // close a.txt while it is active
@@ -158,7 +158,7 @@ fn the_turn_ending_refreshes_the_open_file_tabs() {
             retry: false,
         })
     });
-    a.open_file("a.txt".into(), true, &mut |_| {});
+    a.open_file("a.txt".into(), None, true, &mut |_| {});
     a.tree_children.insert("src".into(), vec![]);
     let mut cmds = vec![];
     a.apply(&ev(sid, AgentEvent::Idle), &mut |c| cmds.push(c));
@@ -190,9 +190,9 @@ fn the_tab_right_button_closes_every_document_tab_and_keeps_the_chat() {
     }));
     {
         let a = app.active.as_mut().unwrap();
-        a.open_file("C:/x/README.md".into(), false, &mut |_c| {});
-        a.open_file("C:/x/RELEASES.md".into(), false, &mut |_c| {});
-        a.open_file("C:/x/AGENTS.md".into(), false, &mut |_c| {});
+        a.open_file("C:/x/README.md".into(), None, false, &mut |_c| {});
+        a.open_file("C:/x/RELEASES.md".into(), None, false, &mut |_c| {});
+        a.open_file("C:/x/AGENTS.md".into(), None, false, &mut |_c| {});
         a.tab_ix = 3;
         assert_eq!(a.tabs.len(), 4, "three document tabs and the chat");
     }
@@ -248,9 +248,9 @@ fn the_tab_menu_keeps_the_tab_it_was_opened_on() {
     }));
     {
         let a = app.active.as_mut().unwrap();
-        a.open_file("C:/x/README.md".into(), false, &mut |_c| {});
-        a.open_file("C:/x/RELEASES.md".into(), false, &mut |_c| {});
-        a.open_file("C:/x/AGENTS.md".into(), false, &mut |_c| {});
+        a.open_file("C:/x/README.md".into(), None, false, &mut |_c| {});
+        a.open_file("C:/x/RELEASES.md".into(), None, false, &mut |_c| {});
+        a.open_file("C:/x/AGENTS.md".into(), None, false, &mut |_c| {});
     }
     for _ in 0..3 {
         frame(&mut app, &ctx, vec![]);
@@ -350,7 +350,7 @@ fn a_theme_flip_asks_the_open_tabs_again_under_the_new_palette() {
     app.active
         .as_mut()
         .unwrap()
-        .open_file("x.txt".into(), painted, &mut |c| opening.push(c));
+        .open_file("x.txt".into(), None, painted, &mut |c| opening.push(c));
     app.active.as_mut().unwrap().open_changes(
         "y.rs".into(),
         harness_core::git::Comparison::Working {

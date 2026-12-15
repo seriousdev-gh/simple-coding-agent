@@ -54,6 +54,10 @@ use context_bar::*;
 /// Markdown and table layout for assistant text.
 mod markdown;
 pub(crate) use markdown::*;
+/// Clickable file mentions in the chat: the scan that rewrites them into
+/// links, the destinations they carry, and the colour they wear.
+mod file_links;
+pub(crate) use file_links::*;
 /// The diff pane: its items, its sides and the code that paints both.
 mod pane;
 /// Markdown → plain text for the per-message copy button.

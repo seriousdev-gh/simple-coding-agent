@@ -85,3 +85,24 @@ fn the_working_rules_say_who_else_writes_in_the_repo() {
         "the rule must say what to do: {line}"
     );
 }
+
+/// The chat turns a mention of a file that exists into a clickable link that
+/// opens the file (`app::file_links` on the GUI side); the agent has to know
+/// the feature exists — and the rule has to say plain mentions need no
+/// special formatting, because the scan picks them up as they are.
+#[test]
+fn the_working_rules_say_file_mentions_are_clickable() {
+    let p = build_system_prompt("/tmp/x", uuid::Uuid::new_v4());
+    let line = p
+        .lines()
+        .find(|l| l.contains("clickable link"))
+        .expect("the rule belongs to the working rules");
+    assert!(
+        line.contains("crates/gui/src/app.rs:120"),
+        "the rule should show the path:line shape: {line}"
+    );
+    assert!(
+        line.contains("no special formatting"),
+        "the agent must not have to format mentions: {line}"
+    );
+}

@@ -36,8 +36,8 @@ fn headless_app() -> (
 fn a_session_reopens_with_its_tabs_its_tree_and_its_changes_choice() {
     let sid = Uuid::new_v4();
     let mut a = active_running(sid, false);
-    a.open_file("crates/gui/src/app.rs".into(), false, &mut |_| {});
-    a.open_file("ISSUES.md".into(), false, &mut |_| {});
+    a.open_file("crates/gui/src/app.rs".into(), None, false, &mut |_| {});
+    a.open_file("ISSUES.md".into(), None, false, &mut |_| {});
     a.tabs.push(CenterTab::Changes(ChangesView {
         path: "crates/core/src/tools/read.rs".into(),
         cmp: harness_core::git::Comparison::Working {
@@ -233,7 +233,7 @@ fn the_view_is_written_when_it_changes_and_not_one_frame_more() {
     app.active
         .as_mut()
         .unwrap()
-        .open_file("a.txt".into(), false, &mut |_| {});
+        .open_file("a.txt".into(), None, false, &mut |_| {});
     frame(&mut app, &ctx, vec![]);
     let wrote = saves(&mut cmd_rx);
     assert_eq!(
@@ -328,7 +328,7 @@ fn a_remembered_view_yields_to_what_was_clicked_in_the_meantime() {
     app.active
         .as_mut()
         .unwrap()
-        .open_file("clicked.txt".into(), false, &mut |_| {});
+        .open_file("clicked.txt".into(), None, false, &mut |_| {});
     msg_tx
         .send(UiMsg::ViewRestore {
             sid,

@@ -10,19 +10,72 @@ use super::*;
 /// The markdown of one assistant bubble. Everything that decides how a bubble
 /// looks goes through here — the chat, and the headless tests that read what the
 /// chat painted — so a fix cannot live on one side of that line only.
-pub(crate) fn chat_markdown(ui: &mut Ui, cache: &mut CommonMarkCache, text: &str) {
-    for chunk in split_tables(text) {
+///
+/// Returns the destinations of the FILE-MENTION links clicked this frame (see
+/// `file_links`); the chat turns each into a tab. File mentions are rewritten
+/// into markdown links under a private scheme before the viewer sees the text,
+/// registered as link hooks, and their clicks read back off the hook table.
+pub(crate) fn chat_markdown(
+    ui: &mut Ui,
+    cache: &mut CommonMarkCache,
+    text: &str,
+    links: &mut FileLinks,
+    cwd: &str,
+) -> Vec<String> {
+    let (md, dests) = links.rewrite(text, cwd);
+    for d in &dests {
+        cache.add_link_hook(d);
+    }
+    let mut clicked: Vec<String> = Vec::new();
+    // A file mention wears the mention colour, and a link widget paints in
+    // the theme's `hyperlink_color` with no per-link colour to offer — so
+    // the colour is scoped to the bubble that carries mentions: real web
+    // links inside such a bubble wear it too (they stay web links), and a
+    // bubble without mentions keeps the theme's own.
+    let mentions = !dests.is_empty();
+    let old_link = ui.style().visuals.hyperlink_color;
+    if mentions {
+        ui.style_mut().visuals.hyperlink_color = FILE_LINK_COLOR;
+    }
+    for chunk in split_tables(&md) {
         match chunk {
             MdChunk::Md(md) => {
                 if !md.trim().is_empty() {
                     CommonMarkViewer::new()
                         .syntax_theme_light("InspiredGitHub")
                         .show(ui, cache, &md);
+                    drain_link_clicks(cache, &mut clicked);
                 }
             }
-            MdChunk::Table(t) => md_table(ui, cache, &t),
+            MdChunk::Table(t) => md_table(ui, cache, &t, &mut clicked),
         }
     }
+    if mentions {
+        ui.style_mut().visuals.hyperlink_color = old_link;
+    }
+    clicked
+}
+
+/// Collect the mention links clicked since the last drain and put their hooks
+/// back to "not clicked". Every `show` deactivates the whole hook table first
+/// (`prepare_show`), so a click must be read after the `show` that painted it
+/// — which is why this runs after every chunk AND after every table cell, not
+/// only after the bubble.
+fn drain_link_clicks(cache: &mut CommonMarkCache, out: &mut Vec<String>) {
+    let hits: Vec<String> = cache
+        .link_hooks()
+        .iter()
+        .filter(|(_, v)| **v)
+        .map(|(k, _)| k.clone())
+        .collect();
+    if hits.is_empty() {
+        return;
+    }
+    let hooks = cache.link_hooks_mut();
+    for h in &hits {
+        hooks.insert(h.clone(), false);
+    }
+    out.extend(hits);
 }
 
 /// A piece of a bubble: markdown for the viewer, or a table this crate lays out.
@@ -178,7 +231,12 @@ pub(super) fn measure_one_line(ui: &Ui, s: &str, font: &egui::FontId) -> f32 {
 /// list item or a blockquote any more (it is read as a block of its own, and the
 /// list numbering around it restarts). That is the trade for the table being
 /// readable, and in this chat tables are always blocks.
-pub(super) fn md_table(ui: &mut Ui, cache: &mut CommonMarkCache, t: &MdTable) {
+pub(super) fn md_table(
+    ui: &mut Ui,
+    cache: &mut CommonMarkCache,
+    t: &MdTable,
+    clicked: &mut Vec<String>,
+) {
     let cols = t.rows.iter().map(|r| r.len()).max().unwrap_or(0);
     if cols == 0 {
         return;
@@ -341,6 +399,10 @@ pub(super) fn md_table(ui: &mut Ui, cache: &mut CommonMarkCache, t: &MdTable) {
                                 .show(ui, cache, &text);
                         },
                     );
+                    // A mention inside a cell is a hooked link like any other,
+                    // and the next cell's `show` deactivates the hook table —
+                    // so the click is read here, before it is lost.
+                    drain_link_clicks(cache, clicked);
                     row_h = row_h.max(placed.response.rect.height());
                     x += want[c] + gap;
                 }

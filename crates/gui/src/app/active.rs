@@ -70,6 +70,10 @@ pub struct Active {
     /// Center tabs; index 0 is always Chat.
     pub tabs: Vec<CenterTab>,
     pub tab_ix: usize,
+    /// The clickable-file-mention scan for this session's chat: rewritten
+    /// markdown by text, so a repaint does not re-scan. Keyed to the session
+    /// because the scan resolves relative paths against ITS cwd.
+    pub file_links: FileLinks,
     /// Lazy file tree: children keyed by dir path relative to session cwd ("" = root).
     pub tree_children: HashMap<String, Vec<FileRow>>,
     /// Paths whose listing failed — requested once, never retried per frame.
@@ -174,6 +178,7 @@ impl Active {
             tabs: vec![CenterTab::Chat],
             tab_ix: 0,
             tree_children: HashMap::new(),
+            file_links: FileLinks::default(),
             tree_failed: HashSet::new(),
             expanded: HashSet::new(),
             last_saved_view: None,
@@ -321,6 +326,8 @@ impl Active {
                         lines: Vec::new(),
                         status: None,
                         dark,
+                        goto: None,
+                        flash: None,
                     }));
                 }
                 TabSpec::Changes { path, cmp } => {
@@ -371,14 +378,28 @@ impl Active {
         self.last_saved_view = Some(v.clone());
     }
 
-    /// Open (or focus) a file tab; fetches content the first time.
-    pub(super) fn open_file(&mut self, path: String, dark: bool, cmd: &mut dyn FnMut(UiCmd)) {
+    /// Open (or focus) a file tab; fetches content the first time. `line` is
+    /// the one-based line a file-mention click asked to land on: stored on the
+    /// tab (`goto`) and honoured by the viewer once the content arrives, so a
+    /// tab that is already open focuses AND jumps to the line.
+    pub(super) fn open_file(
+        &mut self,
+        path: String,
+        line: Option<usize>,
+        dark: bool,
+        cmd: &mut dyn FnMut(UiCmd),
+    ) {
         if let Some(ix) = self
             .tabs
             .iter()
             .position(|t| matches!(t, CenterTab::File(f) if f.path == path))
         {
             self.tab_ix = ix;
+            if line.is_some()
+                && let CenterTab::File(f) = &mut self.tabs[ix]
+            {
+                f.goto = line;
+            }
             return;
         }
         self.tabs.push(CenterTab::File(FileTab {
@@ -387,6 +408,8 @@ impl Active {
             lines: Vec::new(),
             status: None,
             dark,
+            goto: line,
+            flash: None,
         }));
         self.tab_ix = self.tabs.len() - 1;
         cmd(UiCmd::FileContent {

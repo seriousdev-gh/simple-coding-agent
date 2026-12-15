@@ -1,5 +1,12 @@
 use super::*;
 
+/// The chat's entry point with a scan of its own: these tests are about what
+/// a bubble PAINTS; the mention scan has tests of its own (`file_links`).
+fn show_md(ui: &mut Ui, cache: &mut CommonMarkCache, md: &str) {
+    let mut links = FileLinks::default();
+    let _ = chat_markdown(ui, cache, md, &mut links, ".");
+}
+
 /// egui_commonmark lays every markdown segment out as its own label,
 /// bottom-aligned in a wrapping row (`Align::BOTTOM`). The probe measures
 /// the painted baseline of inline-code glyphs against the body glyphs they
@@ -94,7 +101,7 @@ fn a_markdown_table_stays_inside_the_panel() {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.push_id(egui::Id::unique(("md", 0u64)), |ui| {
                         egui::Frame::group(ui.style()).show(ui, |ui| {
-                            chat_markdown(ui, cache, md);
+                            show_md(ui, cache, md);
                         });
                     });
                 });
@@ -191,7 +198,7 @@ fn a_table_stretches_across_the_panel_it_is_drawn_in() {
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             ui.push_id(egui::Id::unique(("stretch", what)), |ui| {
                                 egui::Frame::group(ui.style()).show(ui, |ui| {
-                                    chat_markdown(ui, cache, md);
+                                    show_md(ui, cache, md);
                                 });
                             });
                         });
@@ -261,7 +268,7 @@ fn markdown_table_columns_line_up_in_every_row() {
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         ui.push_id(egui::Id::unique("aligned"), |ui| {
-                            chat_markdown(ui, cache, md);
+                            show_md(ui, cache, md);
                         });
                     });
                 });
@@ -389,7 +396,7 @@ fn a_fenced_table_stays_prose() {
     let mut show = || -> egui::FullOutput {
         ctx.run_ui(ri.clone(), |ui| {
             ui.push_id(egui::Id::unique(("md", 1u64)), |ui| {
-                chat_markdown(ui, &mut cache, md);
+                show_md(ui, &mut cache, md);
             });
         })
     };
@@ -594,7 +601,7 @@ fn a_table_is_drawn_with_rules_fills_and_square_corners() {
                 .show(ui, |ui| {
                     panel = ui.visuals().panel_fill;
                     egui::ScrollArea::vertical().show(ui, |ui| {
-                        chat_markdown(ui, cache, md);
+                        show_md(ui, cache, md);
                     });
                 });
         })

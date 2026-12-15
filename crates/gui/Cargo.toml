@@ -22,8 +22,10 @@ egui_system_font_provider = { workspace = true }
 image = { workspace = true }
 notify-rust = "4"
 rfd = { workspace = true }
+pulldown-cmark = { version = "0.13", default-features = false }
 syntect = { workspace = true }
 harness-core = { workspace = true }
+regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }

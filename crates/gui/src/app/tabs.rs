@@ -51,6 +51,16 @@ pub struct FileTab {
     /// Theme the tab was opened under: a refresh re-asks the worker for the
     /// same one it drew, not for whichever theme is current in settings.
     pub dark: bool,
+    /// The one-based line a file-mention click asked to land on, waiting for
+    /// the content to arrive: the viewer centres on it the first frame it can
+    /// and consumes it (`App::file_tab_view`), so a later scroll is the
+    /// reader's own and not a command that keeps re-issuing itself.
+    pub goto: Option<usize>,
+    /// The line a mention jump landed on, and the frame time its flash
+    /// started: that line wears a tint for a moment (`center::flash_color`)
+    /// so the reader sees WHERE they landed. Purely transient — nothing
+    /// persists it, and an expired flash paints nothing.
+    pub flash: Option<(usize, f64)>,
 }
 
 /// The Changes list, measured from one comparison. It carries the choice it was

@@ -7,57 +7,157 @@
 
 use super::*;
 
+/// The line a mention jump landed on flashes for this long: a hold at full
+/// tint, then a fade to nothing. Long enough to answer "where did I land?",
+/// short enough to be gone by the time the reader starts.
+const FLASH_TOTAL: f64 = 1.6;
+/// The hold at full tint, before the fade starts.
+const FLASH_HOLD: f64 = 0.4;
+/// The flash's peak tint — translucent, so the line stays readable through it.
+const FLASH_PEAK: u8 = 96;
+
+/// The band colour `age` seconds into the flash, and `None` once it is over.
+/// The tint is the mention colour's family: the flash and the link that
+/// caused it read as one thing.
+pub(super) fn flash_color(age: f64) -> Option<Color32> {
+    if !(0.0..FLASH_TOTAL).contains(&age) {
+        return None;
+    }
+    let a = if age <= FLASH_HOLD {
+        FLASH_PEAK
+    } else {
+        let k = 1.0 - (age - FLASH_HOLD) / (FLASH_TOTAL - FLASH_HOLD);
+        (FLASH_PEAK as f64 * k).round() as u8
+    };
+    Some(Color32::from_rgba_unmultiplied(
+        FILE_LINK_COLOR.r(),
+        FILE_LINK_COLOR.g(),
+        FILE_LINK_COLOR.b(),
+        a,
+    ))
+}
+
 impl App {
     pub(super) fn file_tab_view(ui: &mut Ui, a: &mut Active, ix: usize) {
-        let CenterTab::File(f) = &a.tabs[ix] else {
-            return;
+        let (rows, path, loading, status) = match &a.tabs[ix] {
+            CenterTab::File(f) => (f.lines.len(), f.path.clone(), f.loading, f.status.clone()),
+            _ => return,
         };
-        ui.label(RichText::new(&f.path).weak().small());
-        if f.loading {
+        ui.label(RichText::new(&path).weak().small());
+        if loading {
             ui.horizontal(|ui| {
                 ui.spinner();
                 ui.label(RichText::new("loading…").weak().italics());
             });
             return;
         }
-        if let Some(status) = &f.status {
+        if let Some(status) = &status {
             ui.label(RichText::new(status.clone()).weak().italics());
             return;
         }
-        let rows = f.lines.len();
         let line_height = 20.0;
-        ScrollArea::both()
-            .id_salt(("filetab", f.path.clone()))
-            .auto_shrink([false, false])
-            .show_rows(ui, line_height, rows, |ui, range| {
-                let font = FontId::monospace(13.5);
-                let start = range.start;
-                for (n, line) in f.lines[range].iter().enumerate() {
-                    let mut job = LayoutJob::default();
-                    let num = format!("{:>5}  ", start + n + 1);
+        let now = ui.input(|i| i.time);
+        // A mention jump: the line it landed on flashes from THIS frame —
+        // the first frame that can paint already carries the band — and
+        // fades a moment later. Bookkept after the loading gate: a jump
+        // whose content is still on its way must not burn the flash unseen.
+        if let CenterTab::File(f) = &mut a.tabs[ix] {
+            if let Some(line) = f.goto {
+                f.flash = Some((line, now));
+            }
+            if f.flash
+                .is_some_and(|(_, started)| now - started >= FLASH_TOTAL)
+            {
+                f.flash = None;
+            }
+        }
+        let band: Option<(usize, Color32)> = match &a.tabs[ix] {
+            CenterTab::File(f) => f
+                .flash
+                .and_then(|(line, started)| flash_color(now - started).map(|c| (line, c))),
+            _ => None,
+        };
+        if band.is_some() {
+            // The fade is an animation: without this the window would only
+            // repaint when something else asks it to, and the band would
+            // freeze mid-fade.
+            ui.ctx().request_repaint();
+        }
+        let CenterTab::File(f) = &a.tabs[ix] else {
+            return;
+        };
+        // A mention that named a line: centre on it for the one frame it is
+        // painted, then consume it — the scroll after that frame is the
+        // reader's own, not a command re-issuing itself.
+        let goto_y = f.goto.map(|n| {
+            let visible = (ui.available_height() / line_height).max(1.0);
+            ((n.saturating_sub(1) as f32) * line_height - visible * line_height * 0.5
+                + line_height * 0.5)
+                .max(0.0)
+        });
+        let mut area = ScrollArea::both()
+            .id_salt(("filetab", path.clone()))
+            .auto_shrink([false, false]);
+        if let Some(y) = goto_y {
+            area = area.vertical_scroll_offset(y);
+        }
+        area.show_rows(ui, line_height, rows, |ui, range| {
+            let font = FontId::monospace(13.5);
+            let start = range.start;
+            for (n, line) in f.lines[range].iter().enumerate() {
+                let no = start + n + 1;
+                // The flashed line of a mention jump wears its tint; every
+                // other line the default transparent.
+                let bg = band
+                    .and_then(|(fl, c)| (fl == no).then_some(c))
+                    .unwrap_or(Color32::TRANSPARENT);
+                let mut job = LayoutJob::default();
+                let num = format!("{:>5}  ", no);
+                job.append(
+                    &num,
+                    0.0,
+                    egui::TextFormat {
+                        font_id: font.clone(),
+                        color: Color32::from_gray(100),
+                        background: bg,
+                        ..Default::default()
+                    },
+                );
+                for span in line {
                     job.append(
-                        &num,
+                        &span.text,
                         0.0,
                         egui::TextFormat {
                             font_id: font.clone(),
-                            color: Color32::from_gray(100),
+                            color: span.color,
+                            background: bg,
                             ..Default::default()
                         },
                     );
-                    for span in line {
-                        job.append(
-                            &span.text,
-                            0.0,
-                            egui::TextFormat {
-                                font_id: font.clone(),
-                                color: span.color,
-                                ..Default::default()
-                            },
-                        );
-                    }
-                    ui.add(egui::Label::new(job).selectable(true));
                 }
-            });
+                // A flashed EMPTY line has no glyph of its own for the band
+                // to live behind (the changes view paints the same trick):
+                // one transparent space carries the tint across the gutter.
+                if line.is_empty() && bg != Color32::TRANSPARENT {
+                    job.append(
+                        " ",
+                        0.0,
+                        egui::TextFormat {
+                            font_id: font.clone(),
+                            color: Color32::TRANSPARENT,
+                            background: bg,
+                            ..Default::default()
+                        },
+                    );
+                }
+                ui.add(egui::Label::new(job).selectable(true));
+            }
+        });
+        if goto_y.is_some()
+            && let CenterTab::File(f) = &mut a.tabs[ix]
+        {
+            f.goto = None;
+        }
     }
 
     /// One file, two panes: the base copy on the left, the new copy on the right.
@@ -177,5 +277,22 @@ impl App {
         for (start, end) in reveal {
             harness_core::diff::open_range(&mut r.open, (start, end));
         }
+    }
+}
+
+#[cfg(test)]
+mod flash_tests {
+    use super::*;
+
+    /// The flash's shape: a hold at the peak, a fade, and nothing after.
+    #[test]
+    fn the_flash_holds_then_fades_then_stops() {
+        let peak = flash_color(0.0).unwrap();
+        assert_eq!(peak.a(), FLASH_PEAK);
+        assert_eq!(flash_color(FLASH_HOLD).unwrap(), peak, "the hold is flat");
+        let mid = flash_color((FLASH_HOLD + FLASH_TOTAL) * 0.5).unwrap();
+        assert!(mid.a() < peak.a() && mid.a() > 0, "fading: {mid:?}");
+        assert_eq!(flash_color(FLASH_TOTAL), None, "gone at the end");
+        assert_eq!(flash_color(FLASH_TOTAL + 1.0), None);
     }
 }

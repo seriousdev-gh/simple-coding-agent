@@ -449,6 +449,8 @@ fn a_subagent_tab_sits_beside_the_chat_and_folds_its_own_events() {
             loading: false,
             lines: vec![],
             status: None,
+            goto: None,
+            flash: None,
             dark: true,
         }));
 

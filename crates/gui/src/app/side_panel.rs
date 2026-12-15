@@ -151,7 +151,7 @@ pub(super) fn tree_rows(
                 .inner;
             if clicked {
                 let dark = ui.style().visuals.dark_mode;
-                a.open_file(joined, dark, &mut |c| cmds.push(c));
+                a.open_file(joined, None, dark, &mut |c| cmds.push(c));
             }
         }
     }
