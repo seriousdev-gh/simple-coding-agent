@@ -24,7 +24,10 @@ jobs:
           - os: windows-latest
             name: simple-coding-agent-windows-x86_64
             path: target/release/simple-coding-agent.exe
-          - os: ubuntu-latest
+          # glibc 2.35: the author's Linux machine runs Ubuntu 22.04, and the
+          # ubuntu-latest (24.04) toolchain links against a glibc that is too
+          # new for it.
+          - os: ubuntu-22.04
             name: simple-coding-agent-linux-x86_64
             path: target/release/simple-coding-agent
     runs-on: ${{ matrix.os }}
