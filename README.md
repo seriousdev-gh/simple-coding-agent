@@ -1,7 +1,8 @@
 # Simple Coding Agent
 
-A minimalist coding-agent harness, vibe-coded in Rust as a native GUI
-application.
+A minimalist coding-agent harness.
+
+![Simple Coding Agent](docs/screenshot.png)
 
 I built it for myself because I do not like TUI harnesses, and the existing GUI
 agents are heavy. This one contains only the features I actually need — and no
