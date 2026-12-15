@@ -48,3 +48,45 @@ jobs:
           name: ${{ matrix.name }}
           path: ${{ matrix.path }}
           if-no-files-found: error
+
+  release:
+    name: release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download Windows build
+        uses: actions/download-artifact@v8
+        with:
+          name: simple-coding-agent-windows-x86_64
+          path: release/win
+
+      - name: Download Linux build
+        uses: actions/download-artifact@v8
+        with:
+          name: simple-coding-agent-linux-x86_64
+          path: release/linux
+
+      # Rolling release: no semver, the release is identified by date and
+      # commit hash. A re-run on the same day over the same commit replaces
+      # the earlier release instead of failing on the existing tag.
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mv release/win/simple-coding-agent.exe release/simple-coding-agent-windows-x86_64.exe
+          mv release/linux/simple-coding-agent release/simple-coding-agent-linux-x86_64
+          TAG="$(date -u +%Y-%m-%d)-$(git rev-parse --short HEAD)"
+          SUBJECT="$(git log -1 --pretty=%s)"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release delete "$TAG" --cleanup-tag --yes
+          fi
+          gh release create "$TAG" \
+            --title "$TAG" \
+            --notes "$SUBJECT" \
+            release/simple-coding-agent-windows-x86_64.exe \
+            release/simple-coding-agent-linux-x86_64
