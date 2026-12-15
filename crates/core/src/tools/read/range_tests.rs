@@ -99,3 +99,64 @@ fn a_notice_in_the_file_is_not_mistaken_for_one_from_the_tool() {
         "nothing was left out here, so the tool must add no notice:\n{out}"
     );
 }
+
+/// The schema change born from the done-mark incident: offset/limit are
+/// REQUIRED, and 0 means the default window. A 0/0 call must behave exactly
+/// like the old arguments-free read — same window, same "cut at the limit"
+/// notice — and a small file read with 0/0 still counts as a whole view.
+#[test]
+fn explicit_default_arguments_behave_like_the_old_implicit_ones() {
+    let d = dir_for("zero-defaults");
+    write_lines(&d, "z.txt", MAX_LINES + 20);
+    let out = read(&d, json!({"path": "z.txt", "offset": 0, "limit": 0}));
+    assert!(out.contains("1: line 1"), "{out}");
+    assert!(out.contains(&format!("{}: line {}", MAX_LINES, MAX_LINES)));
+    let notice = out.lines().last().unwrap();
+    assert!(
+        notice.contains(&format!("{MAX_LINES}-line read limit")),
+        "0/0 is the default window — a cut, not a complete range: {notice}"
+    );
+    assert!(!notice.contains("window complete"), "{notice}");
+    assert!(
+        !notice.contains("carried no offset/limit"),
+        "the call DID carry the arguments, at their defaults: {notice}"
+    );
+
+    let d2 = dir_for("zero-whole");
+    write_lines(&d2, "s.txt", 4);
+    let out2 = read(&d2, json!({"path": "s.txt", "offset": 0, "limit": 0}));
+    assert!(out2.contains("4: line 4"), "{out2}");
+    assert!(!out2.contains("harness notice"), "{out2}");
+}
+
+/// The confabulation-breaker: when a truncated read's call carried no range
+/// at all, the notice states that fact back — the self-knowledge the done-mark
+/// session's model lacked when it concluded the tool "ignored" an offset it
+/// had never emitted.
+#[test]
+fn a_truncated_read_without_arguments_says_the_call_carried_none() {
+    let d = dir_for("no-args-fact");
+    write_lines(&d, "n.txt", MAX_LINES + 5);
+    let out = read(&d, json!({"path": "n.txt"}));
+    let notice = out.lines().last().unwrap();
+    assert!(
+        notice.contains("this call carried no offset/limit"),
+        "{notice}"
+    );
+    assert!(notice.contains("continue with offset 301"), "{notice}");
+}
+
+/// And the schema itself: every argument the window depends on is required,
+/// so a call can no longer omit the fields its own plan named.
+#[test]
+fn the_schema_requires_the_window_arguments() {
+    let tool = ReadTool::new(Arc::new(super::super::hashline::EditState::new()));
+    let p = tool.parameters();
+    let required = p["required"].as_array().expect("a required list");
+    for key in ["path", "offset", "limit"] {
+        assert!(
+            required.iter().any(|r| r == key),
+            "{key} missing from the schema: {p}"
+        );
+    }
+}

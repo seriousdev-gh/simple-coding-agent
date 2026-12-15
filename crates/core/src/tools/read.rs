@@ -60,12 +60,13 @@ impl Tool for ReadTool {
     }
     fn description(&self) -> String {
         "Read a file from the session working directory. Text files return their \
-         contents with 1-based line numbers (optional 1-based `offset` and `limit` \
-         select a range for large files; long files are cut off — continue with a \
-         larger offset). IMAGE files (png, jpg/jpeg, gif, webp, bmp — by extension \
-         or magic bytes) are attached as an actual image in the tool result, which \
-         you can SEE directly: to view a picture, just call read on its path — do \
-         not assume you are text-only, and do not decode images via bash."
+         contents with 1-based line numbers; `offset` (1-based first line, 0 = from \
+         the top) and `limit` (max lines, 0 = the standard 300-line window) are \
+         ALWAYS passed — a long file is cut off, so continue with a larger offset. \
+         IMAGE files (png, jpg/jpeg, gif, webp, bmp — by extension or magic bytes) \
+         are attached as an actual image in the tool result, which you can SEE \
+         directly: to view a picture, just call read on its path — do not assume \
+         you are text-only, and do not decode images via bash."
             .to_string()
     }
     fn parameters(&self) -> Value {
@@ -73,10 +74,10 @@ impl Tool for ReadTool {
             "type": "object",
             "properties": {
                 "path": { "type": "string", "description": "File path (absolute or relative to session cwd)" },
-                "offset": { "type": "integer", "description": "1-based first line to read" },
-                "limit": { "type": "integer", "description": "Max number of lines to return" }
+                "offset": { "type": "integer", "description": "1-based first line to read; 0 = from the top of the file" },
+                "limit": { "type": "integer", "description": "Max number of lines to return; 0 = the standard 300-line window" }
             },
-            "required": ["path"]
+            "required": ["path", "offset", "limit"]
         })
     }
     fn execute(&self, args: &Value, ctx: &ToolCtx) -> ToolResult {
@@ -161,14 +162,21 @@ impl Tool for ReadTool {
             }
         };
 
-        let offset = arg_opt_u64(args, "offset").map(|o| (o.max(1) - 1) as usize);
-        // Whether the CALLER named a range matters below: lines left in the file
-        // after a range the caller asked for is not a truncation.
-        let asked_for_range =
-            arg_opt_u64(args, "offset").is_some() || arg_opt_u64(args, "limit").is_some();
-        let limit = arg_opt_u64(args, "limit")
-            .map(|l| l as usize)
-            .unwrap_or(MAX_LINES);
+        let raw_offset = arg_opt_u64(args, "offset");
+        let raw_limit = arg_opt_u64(args, "limit");
+        let offset = raw_offset.map(|o| (o.max(1) - 1) as usize);
+        // The schema asks for offset/limit on EVERY call (0 = the default
+        // window), so "the caller named a range" now means non-default VALUES:
+        // lines left after a range the caller asked for is not a truncation,
+        // but a 0/0 call IS the default window whatever the required list
+        // says. Missing arguments (an older model, a provider that ignores the
+        // list) read exactly like 0 — the harness applies the default, it does
+        // not scold.
+        let asked_for_range = raw_offset.is_some_and(|o| o > 1) || raw_limit.is_some_and(|l| l > 0);
+        let limit = match raw_limit {
+            Some(0) | None => MAX_LINES,
+            Some(l) => l as usize,
+        };
 
         let mut out = String::new();
         // The tag fingerprints the WHOLE file even when this call prints a
@@ -200,7 +208,7 @@ impl Tool for ReadTool {
         if skipped_before > 0 {
             out = format!("[harness notice: skipped {skipped_before} lines before offset]\n{out}");
         }
-        if shown == 0 && offset.is_some() && !content.is_empty() {
+        if shown == 0 && offset.is_some_and(|o| o > 0) && !content.is_empty() {
             return ToolResult::err("offset beyond end of file");
         }
         let left = total.saturating_sub(skipped_before + shown);
@@ -219,8 +227,18 @@ impl Tool for ReadTool {
                     "[harness notice: window complete, {left} more lines in this file; next offset {next}]"
                 )
             } else {
+                // The done-mark incident (session 4d658f7e): a model that
+                // planned an offset and emitted a call WITHOUT one concluded
+                // the tool ignored it. When the arguments carry no range, the
+                // result states that fact back — the self-knowledge the
+                // confabulation lacked, at the moment it would form.
+                let carried = if raw_offset.is_none() && raw_limit.is_none() {
+                    "; this call carried no offset/limit"
+                } else {
+                    "; the call carried only the default window"
+                };
                 format!(
-                    "[harness notice: cut at the {MAX_LINES}-line read limit, {left} more lines in this file; continue with offset {next}]"
+                    "[harness notice: cut at the {MAX_LINES}-line read limit, {left} more lines in this file{carried}; continue with offset {next}]"
                 )
             };
             out.push_str(&format!("\n{notice}"));
@@ -242,7 +260,8 @@ impl Tool for ReadTool {
             // the tail of the window — so the count comes from the rows that
             // survived, not from `limit`.
             let printed = shown.saturating_sub(byte_cut as usize);
-            let whole = !byte_cut && offset.is_none() && skipped_before + shown >= total;
+            let whole =
+                !byte_cut && offset.is_none_or(|o| o == 0) && skipped_before + shown >= total;
             self.edits
                 .note_view(&path, &tag, whole, first..(first + printed));
         }
